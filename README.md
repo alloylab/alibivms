@@ -13,6 +13,8 @@
 > Alibi Security, Uniview or Star4Live, and is not affiliated with them. Alibi, Star4Live and
 > Uniview are trademarks of their respective owners, named only to describe compatibility. The
 > software is provided as is, without warranty of any kind.
+>
+> Claude, Grok, and Codex were used in the development of Alibi VMS.
 
 ## Features
 
