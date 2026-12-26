@@ -73,48 +73,141 @@ pub struct PlaybackView {
 
 impl PlaybackView {
     pub fn new(app: &Rc<App>) -> Rc<Self> {
-        let prev = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Previous day").build();
-        let next = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text("Next day").build();
+        let prev = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text("Previous day")
+            .build();
+        let next = gtk::Button::builder()
+            .icon_name("go-next-symbolic")
+            .tooltip_text("Next day")
+            .build();
         let calendar = gtk::Calendar::new();
         let date_label = gtk::Label::new(None);
-        let date_btn = gtk::MenuButton::builder().child(&date_label).popover(&gtk::Popover::builder().child(&calendar).build()).tooltip_text("Pick a day").build();
-        let back_min = gtk::Button::builder().icon_name("media-skip-backward-symbolic").tooltip_text("Back 1 min (Ctrl+Left)").build();
-        let back = gtk::Button::builder().icon_name("media-seek-backward-symbolic").tooltip_text("Back 10 s (Shift+Left)").build();
-        let play = gtk::Button::builder().icon_name("media-playback-start-symbolic").tooltip_text("Play / pause (Ctrl+Space)").build();
-        let fwd = gtk::Button::builder().icon_name("media-seek-forward-symbolic").tooltip_text("Forward 10 s (Shift+Right)").build();
-        let fwd_min = gtk::Button::builder().icon_name("media-skip-forward-symbolic").tooltip_text("Forward 1 min (Ctrl+Right)").build();
-        let motion_prev = gtk::Button::builder().icon_name("pan-start-symbolic").tooltip_text("Previous motion ([)").build();
-        let motion_next = gtk::Button::builder().icon_name("pan-end-symbolic").tooltip_text("Next motion (])").build();
-        let motion_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["navigation-sidebar"]).build();
-        motion_list.set_placeholder(Some(&gtk::Label::builder().label("No motion on this day").css_classes(["dim-label"]).margin_top(12).margin_bottom(12).build()));
-        let motion_scroll = gtk::ScrolledWindow::builder().child(&motion_list).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(420).min_content_width(260).build();
+        let date_btn = gtk::MenuButton::builder()
+            .child(&date_label)
+            .popover(&gtk::Popover::builder().child(&calendar).build())
+            .tooltip_text("Pick a day")
+            .build();
+        let back_min = gtk::Button::builder()
+            .icon_name("media-skip-backward-symbolic")
+            .tooltip_text("Back 1 min (Ctrl+Left)")
+            .build();
+        let back = gtk::Button::builder()
+            .icon_name("media-seek-backward-symbolic")
+            .tooltip_text("Back 10 s (Shift+Left)")
+            .build();
+        let play = gtk::Button::builder()
+            .icon_name("media-playback-start-symbolic")
+            .tooltip_text("Play / pause (Ctrl+Space)")
+            .build();
+        let fwd = gtk::Button::builder()
+            .icon_name("media-seek-forward-symbolic")
+            .tooltip_text("Forward 10 s (Shift+Right)")
+            .build();
+        let fwd_min = gtk::Button::builder()
+            .icon_name("media-skip-forward-symbolic")
+            .tooltip_text("Forward 1 min (Ctrl+Right)")
+            .build();
+        let motion_prev = gtk::Button::builder()
+            .icon_name("pan-start-symbolic")
+            .tooltip_text("Previous motion ([)")
+            .build();
+        let motion_next = gtk::Button::builder()
+            .icon_name("pan-end-symbolic")
+            .tooltip_text("Next motion (])")
+            .build();
+        let motion_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        motion_list.set_placeholder(Some(
+            &gtk::Label::builder()
+                .label("No motion on this day")
+                .css_classes(["dim-label"])
+                .margin_top(12)
+                .margin_bottom(12)
+                .build(),
+        ));
+        let motion_scroll = gtk::ScrolledWindow::builder()
+            .child(&motion_list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(420)
+            .min_content_width(260)
+            .build();
         let motion_pop = gtk::Popover::builder().child(&motion_scroll).build();
-        let motion_btn = gtk::MenuButton::builder().label("Motion").popover(&motion_pop).tooltip_text("Motion events on this day").build();
+        let motion_btn = gtk::MenuButton::builder()
+            .label("Motion")
+            .popover(&motion_pop)
+            .tooltip_text("Motion events on this day")
+            .build();
         let motion_box = gtk::Box::builder().css_classes(["linked"]).build();
-        for w in [motion_prev.upcast_ref::<gtk::Widget>(), motion_btn.upcast_ref(), motion_next.upcast_ref()] {
+        for w in [
+            motion_prev.upcast_ref::<gtk::Widget>(),
+            motion_btn.upcast_ref(),
+            motion_next.upcast_ref(),
+        ] {
             motion_box.append(w);
         }
         let speed = gtk::DropDown::from_strings(&["0.5×", "1×", "2×", "4×", "8×"]);
         speed.set_selected(1);
         speed.set_tooltip_text(Some("Playback speed"));
-        let clock = gtk::Label::builder().label("--:--:--").css_classes(["clock", "numeric"]).width_chars(9).build();
-        let download = gtk::Button::builder().label("Download…").sensitive(false).build();
-        let site_label = gtk::Label::builder().css_classes(["dim-label"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(28).build();
+        let clock = gtk::Label::builder()
+            .label("--:--:--")
+            .css_classes(["clock", "numeric"])
+            .width_chars(9)
+            .build();
+        let download = gtk::Button::builder()
+            .label("Download…")
+            .sensitive(false)
+            .build();
+        let site_label = gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(28)
+            .build();
 
-        let bar = gtk::Box::builder().spacing(6).css_classes(["toolbar"]).build();
-        for w in [prev.upcast_ref::<gtk::Widget>(), date_btn.upcast_ref(), next.upcast_ref()] {
+        let bar = gtk::Box::builder()
+            .spacing(6)
+            .css_classes(["toolbar"])
+            .build();
+        for w in [
+            prev.upcast_ref::<gtk::Widget>(),
+            date_btn.upcast_ref(),
+            next.upcast_ref(),
+        ] {
             bar.append(w);
         }
         bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        for w in [back_min.upcast_ref::<gtk::Widget>(), back.upcast_ref(), play.upcast_ref(), fwd.upcast_ref(), fwd_min.upcast_ref(), speed.upcast_ref(), clock.upcast_ref()] {
+        for w in [
+            back_min.upcast_ref::<gtk::Widget>(),
+            back.upcast_ref(),
+            play.upcast_ref(),
+            fwd.upcast_ref(),
+            fwd_min.upcast_ref(),
+            speed.upcast_ref(),
+            clock.upcast_ref(),
+        ] {
             bar.append(w);
         }
         let spacer = gtk::Box::builder().hexpand(true).build();
         bar.append(&spacer);
         bar.append(&download);
 
-        let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).row_spacing(2).column_spacing(2).hexpand(true).vexpand(true).css_classes(["video-grid"]).build();
-        let timeline = gtk::DrawingArea::builder().height_request(110).hexpand(true).css_classes(["timeline"]).build();
+        let grid = gtk::Grid::builder()
+            .row_homogeneous(true)
+            .column_homogeneous(true)
+            .row_spacing(2)
+            .column_spacing(2)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["video-grid"])
+            .build();
+        let timeline = gtk::DrawingArea::builder()
+            .height_request(110)
+            .hexpand(true)
+            .css_classes(["timeline"])
+            .build();
         let hint = crate::ui::tips_button(&[
             "Pick up to 4 cameras from one site on the left",
             "Click the timeline to play from that moment",
@@ -125,15 +218,41 @@ impl PlaybackView {
         ]);
         hint.set_halign(gtk::Align::Start);
         hint.set_hexpand(true);
-        let zoom_label = gtk::Label::builder().css_classes(["dim-label", "caption", "numeric"]).build();
-        let zoom_out = gtk::Button::builder().icon_name("zoom-out-symbolic").tooltip_text("Zoom out (Ctrl+−)").css_classes(["flat"]).build();
-        let zoom_in = gtk::Button::builder().icon_name("zoom-in-symbolic").tooltip_text("Zoom in (Ctrl+=)").css_classes(["flat"]).build();
-        let zoom_fit = gtk::Button::builder().label("24 h").tooltip_text("Show the whole day (Ctrl+0)").css_classes(["flat"]).build();
+        let zoom_label = gtk::Label::builder()
+            .css_classes(["dim-label", "caption", "numeric"])
+            .build();
+        let zoom_out = gtk::Button::builder()
+            .icon_name("zoom-out-symbolic")
+            .tooltip_text("Zoom out (Ctrl+−)")
+            .css_classes(["flat"])
+            .build();
+        let zoom_in = gtk::Button::builder()
+            .icon_name("zoom-in-symbolic")
+            .tooltip_text("Zoom in (Ctrl+=)")
+            .css_classes(["flat"])
+            .build();
+        let zoom_fit = gtk::Button::builder()
+            .label("24 h")
+            .tooltip_text("Show the whole day (Ctrl+0)")
+            .css_classes(["flat"])
+            .build();
         let hint_row = gtk::Box::builder().spacing(8).build();
-        for w in [motion_box.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), site_label.upcast_ref(), zoom_label.upcast_ref(), zoom_out.upcast_ref(), zoom_in.upcast_ref(), zoom_fit.upcast_ref()] {
+        for w in [
+            motion_box.upcast_ref::<gtk::Widget>(),
+            hint.upcast_ref(),
+            site_label.upcast_ref(),
+            zoom_label.upcast_ref(),
+            zoom_out.upcast_ref(),
+            zoom_in.upcast_ref(),
+            zoom_fit.upcast_ref(),
+        ] {
             hint_row.append(w);
         }
-        let tl_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["timeline-box"]).build();
+        let tl_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .css_classes(["timeline-box"])
+            .build();
         tl_box.append(&timeline);
         tl_box.append(&hint_row);
 
@@ -176,16 +295,25 @@ impl PlaybackView {
         });
 
         let w = Rc::downgrade(&view);
-        prev.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.shift_day(-1) });
+        prev.connect_clicked(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.shift_day(-1)
+            }
+        });
         let w = Rc::downgrade(&view);
-        next.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.shift_day(1) });
+        next.connect_clicked(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.shift_day(1)
+            }
+        });
         let w = Rc::downgrade(&view);
         let pop = date_btn.clone();
         view.calendar.connect_day_selected(move |c| {
             let Some(v) = w.upgrade() else { return };
             let d = c.date();
             // `set_day` selects the day in the calendar too; that round trip changes nothing.
-            if let Ok(dt) = glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 0, 0, 0.0)
+            if let Ok(dt) =
+                glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 0, 0, 0.0)
                 && dt.to_unix() != v.day.get()
             {
                 v.set_day(dt.to_unix());
@@ -193,34 +321,73 @@ impl PlaybackView {
             pop.popdown();
         });
         let w = Rc::downgrade(&view);
-        view.calendar.connect_month_notify(move |_| if let Some(v) = w.upgrade() { v.mark_month() });
+        view.calendar.connect_month_notify(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.mark_month()
+            }
+        });
         let w = Rc::downgrade(&view);
-        view.calendar.connect_year_notify(move |_| if let Some(v) = w.upgrade() { v.mark_month() });
-        for (b, by) in [(&back_min, -60.0), (&back, -10.0), (&fwd, 10.0), (&fwd_min, 60.0)] {
+        view.calendar.connect_year_notify(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.mark_month()
+            }
+        });
+        for (b, by) in [
+            (&back_min, -60.0),
+            (&back, -10.0),
+            (&fwd, 10.0),
+            (&fwd_min, 60.0),
+        ] {
             let w = Rc::downgrade(&view);
-            b.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.nudge(by) });
+            b.connect_clicked(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.nudge(by)
+                }
+            });
         }
         let w = Rc::downgrade(&view);
-        motion_prev.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.step_motion(false) });
+        motion_prev.connect_clicked(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.step_motion(false)
+            }
+        });
         let w = Rc::downgrade(&view);
-        motion_next.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.step_motion(true) });
+        motion_next.connect_clicked(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.step_motion(true)
+            }
+        });
         let w = Rc::downgrade(&view);
-        motion_pop.connect_show(move |_| if let Some(v) = w.upgrade() { v.fill_motion_list() });
+        motion_pop.connect_show(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.fill_motion_list()
+            }
+        });
         let w = Rc::downgrade(&view);
         let pop = motion_pop.clone();
         view.motion_list.connect_row_activated(move |_, row| {
             let Some(v) = w.upgrade() else { return };
-            let Some(t) = v.motion_events().get(row.index() as usize).map(|e| e.0) else { return };
+            let Some(t) = v.motion_events().get(row.index() as usize).map(|e| e.0) else {
+                return;
+            };
             pop.popdown();
             v.reveal(t as f64);
             v.seek(t as f64);
         });
         for (b, f) in [(&zoom_out, 2.0), (&zoom_in, 0.5), (&zoom_fit, 0.0)] {
             let w = Rc::downgrade(&view);
-            b.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.zoom_button(f) });
+            b.connect_clicked(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.zoom_button(f)
+                }
+            });
         }
         let w = Rc::downgrade(&view);
-        view.play.connect_clicked(move |_| if let Some(v) = w.upgrade() { v.toggle_play() });
+        view.play.connect_clicked(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.toggle_play()
+            }
+        });
         let w = Rc::downgrade(&view);
         view.speed.connect_selected_notify(move |d| {
             let Some(v) = w.upgrade() else { return };
@@ -251,7 +418,9 @@ impl PlaybackView {
 
         let w = Rc::downgrade(&view);
         glib::timeout_add_local(Duration::from_millis(250), move || {
-            let Some(v) = w.upgrade() else { return glib::ControlFlow::Break };
+            let Some(v) = w.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             v.tick();
             glib::ControlFlow::Continue
         });
@@ -329,7 +498,11 @@ impl PlaybackView {
         let sel = self.selection.borrow().clone();
         let mut tiles = Vec::new();
         if sel.is_empty() {
-            tiles.push(Tile::new(&self.app, Mode::Playback, "Pick up to 4 cameras from one site on the left"));
+            tiles.push(Tile::new(
+                &self.app,
+                Mode::Playback,
+                "Pick up to 4 cameras from one site on the left",
+            ));
         }
         let rate = SPEEDS[self.speed.selected() as usize];
         for cam in &sel {
@@ -342,7 +515,11 @@ impl PlaybackView {
             });
             t.close.connect_clicked(move |_| close());
             *t.on_ended.borrow_mut() = Some(weak_fn(self, |v| {
-                if v.tiles.borrow().iter().all(|t| t.ended.get() || t.cam.borrow().is_none()) {
+                if v.tiles
+                    .borrow()
+                    .iter()
+                    .all(|t| t.ended.get() || t.cam.borrow().is_none())
+                {
                     v.set_playing(false);
                 }
             }));
@@ -368,7 +545,12 @@ impl PlaybackView {
         } else {
             self.download.remove_css_class("suggested-action");
         }
-        self.site_label.set_label(&site.as_deref().map(|s| self.app.site_name(s)).unwrap_or_default());
+        self.site_label.set_label(
+            &site
+                .as_deref()
+                .map(|s| self.app.site_name(s))
+                .unwrap_or_default(),
+        );
         self.timeline.queue_draw();
     }
 
@@ -380,22 +562,31 @@ impl PlaybackView {
         self.timeline.queue_draw();
         let (day, end) = (self.day.get(), self.day_end.get());
         for cam in self.selection.borrow().iter() {
-            let Some(site) = self.app.sites.get(&cam.site) else { continue };
+            let Some(site) = self.app.sites.get(&cam.site) else {
+                continue;
+            };
             let (w, cam2, ch) = (Rc::downgrade(self), cam.clone(), cam.channel);
-            spawn_bg(async move { site.client.records(ch, day, end).await }, move |r| {
-                let Some(v) = w.upgrade() else { return };
-                if v.record_generation.get() != generation || v.day.get() != day || !v.selection.borrow().contains(&cam2) {
-                    return;
-                }
-                match r {
-                    Ok(segs) => {
-                        v.records.borrow_mut().insert(cam2, segs);
+            spawn_bg(
+                async move { site.client.records(ch, day, end).await },
+                move |r| {
+                    let Some(v) = w.upgrade() else { return };
+                    if v.record_generation.get() != generation
+                        || v.day.get() != day
+                        || !v.selection.borrow().contains(&cam2)
+                    {
+                        return;
                     }
-                    Err(e) => v.app.toast(format!("Could not load recordings: {e}")),
-                }
-                v.update_motion_count();
-                v.timeline.queue_draw();
-            });
+                    match r {
+                        Some(Ok(segs)) => {
+                            v.records.borrow_mut().insert(cam2, segs);
+                        }
+                        Some(Err(e)) => v.app.toast(format!("Could not load recordings: {e}")),
+                        None => v.app.toast("Could not load recordings"),
+                    }
+                    v.update_motion_count();
+                    v.timeline.queue_draw();
+                },
+            );
         }
     }
 
@@ -410,17 +601,28 @@ impl PlaybackView {
         *self.marks_for.borrow_mut() = key.clone();
         self.calendar.clear_marks();
         for cam in sel {
-            let Some(site) = self.app.sites.get(&cam.site) else { continue };
+            let Some(site) = self.app.sites.get(&cam.site) else {
+                continue;
+            };
             let (w, key, ch) = (Rc::downgrade(self), key.clone(), cam.channel);
-            spawn_bg(async move { site.client.daily_distribution(ch, year, month as u32 + 1).await }, move |r| {
-                let (Some(v), Ok(days)) = (w.upgrade(), r) else { return };
-                if *v.marks_for.borrow() != key {
-                    return;
-                }
-                for (i, _) in days.iter().enumerate().filter(|(_, d)| **d) {
-                    v.calendar.mark_day(i as u32 + 1);
-                }
-            });
+            spawn_bg(
+                async move {
+                    site.client
+                        .daily_distribution(ch, year, month as u32 + 1)
+                        .await
+                },
+                move |r| {
+                    let (Some(v), Some(Ok(days))) = (w.upgrade(), r) else {
+                        return;
+                    };
+                    if *v.marks_for.borrow() != key {
+                        return;
+                    }
+                    for (i, _) in days.iter().enumerate().filter(|(_, d)| **d) {
+                        v.calendar.mark_day(i as u32 + 1);
+                    }
+                },
+            );
         }
     }
 
@@ -430,7 +632,10 @@ impl PlaybackView {
         let records = self.records.borrow();
         let mut out = Vec::new();
         for cam in self.selection.borrow().iter() {
-            let mut segs: Vec<&RecordSegment> = records.get(cam).map(|s| s.iter().filter(|s| s.record_type & 4 != 0).collect()).unwrap_or_default();
+            let mut segs: Vec<&RecordSegment> = records
+                .get(cam)
+                .map(|s| s.iter().filter(|s| s.record_type & 4 != 0).collect())
+                .unwrap_or_default();
             segs.sort_by_key(|s| s.begin);
             let mut cur: Option<(i64, i64)> = None;
             for s in segs {
@@ -450,7 +655,11 @@ impl PlaybackView {
 
     fn update_motion_count(&self) {
         let n = self.motion_events().len();
-        self.motion_btn.set_label(&if n > 0 { format!("Motion ({n})") } else { "Motion".into() });
+        self.motion_btn.set_label(&if n > 0 {
+            format!("Motion ({n})")
+        } else {
+            "Motion".into()
+        });
     }
 
     fn fill_motion_list(&self) {
@@ -459,15 +668,41 @@ impl PlaybackView {
         }
         let multi = self.selection.borrow().len() > 1;
         for (b, e, cam) in self.motion_events() {
-            let row = gtk::Box::builder().spacing(12).margin_top(2).margin_bottom(2).build();
-            row.append(&gtk::Label::builder().label(app::fmt_time(b)).css_classes(["numeric"]).build());
+            let row = gtk::Box::builder()
+                .spacing(12)
+                .margin_top(2)
+                .margin_bottom(2)
+                .build();
+            row.append(
+                &gtk::Label::builder()
+                    .label(app::fmt_time(b))
+                    .css_classes(["numeric"])
+                    .build(),
+            );
             if multi {
-                row.append(&gtk::Label::builder().label(self.app.channel_name(&cam.site, cam.channel)).hexpand(true).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
+                row.append(
+                    &gtk::Label::builder()
+                        .label(self.app.channel_name(&cam.site, cam.channel))
+                        .hexpand(true)
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .build(),
+                );
             } else {
                 row.append(&gtk::Box::builder().hexpand(true).build());
             }
-            row.append(&gtk::Label::builder().label(app::fmt_duration(e - b)).css_classes(["dim-label", "numeric"]).build());
-            self.motion_list.append(&gtk::ListBoxRow::builder().child(&row).activatable(true).build());
+            row.append(
+                &gtk::Label::builder()
+                    .label(app::fmt_duration(e - b))
+                    .css_classes(["dim-label", "numeric"])
+                    .build(),
+            );
+            self.motion_list.append(
+                &gtk::ListBoxRow::builder()
+                    .child(&row)
+                    .activatable(true)
+                    .build(),
+            );
         }
     }
 
@@ -479,14 +714,22 @@ impl PlaybackView {
             events.iter().map(|e| e.0 as f64).find(|&b| b > at + 1.0)
         } else {
             // A little slack so pressing it right after a jump goes to the one before.
-            events.iter().rev().map(|e| e.0 as f64).find(|&b| b < at - 3.0)
+            events
+                .iter()
+                .rev()
+                .map(|e| e.0 as f64)
+                .find(|&b| b < at - 3.0)
         };
         match target {
             Some(t) => {
                 self.reveal(t);
                 self.seek(t);
             }
-            None => self.app.toast(if forward { "No later motion on this day" } else { "No earlier motion on this day" }),
+            None => self.app.toast(if forward {
+                "No later motion on this day"
+            } else {
+                "No earlier motion on this day"
+            }),
         }
     }
 
@@ -494,7 +737,12 @@ impl PlaybackView {
     fn snap_to_recording(&self, t: f64) -> f64 {
         let mut best: Option<f64> = None;
         let records = self.records.borrow();
-        for segs in self.selection.borrow().iter().filter_map(|cam| records.get(cam)) {
+        for segs in self
+            .selection
+            .borrow()
+            .iter()
+            .filter_map(|cam| records.get(cam))
+        {
             for s in segs {
                 if (s.end as f64) <= t {
                     continue;
@@ -508,7 +756,14 @@ impl PlaybackView {
 
     fn first_recording(&self) -> f64 {
         let records = self.records.borrow();
-        self.selection.borrow().iter().filter_map(|cam| records.get(cam)).flatten().map(|s| s.begin as f64).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b)))).unwrap_or(self.day.get() as f64)
+        self.selection
+            .borrow()
+            .iter()
+            .filter_map(|cam| records.get(cam))
+            .flatten()
+            .map(|s| s.begin as f64)
+            .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b))))
+            .unwrap_or(self.day.get() as f64)
     }
 
     pub fn seek(self: &Rc<Self>, t: f64) {
@@ -535,12 +790,20 @@ impl PlaybackView {
             return;
         }
         let tiles = self.tiles.borrow().clone();
-        if !tiles.iter().all(|t| t.is_ready() || t.cam.borrow().is_none()) {
+        if !tiles
+            .iter()
+            .all(|t| t.is_ready() || t.cam.borrow().is_none())
+        {
             return;
         }
         self.synced.set(true);
-        let times: Vec<(Rc<Tile>, f64)> = tiles.iter().filter_map(|t| t.wall_time().map(|w| (t.clone(), w))).collect();
-        let Some(lead) = times.iter().map(|(_, w)| *w).reduce(f64::max) else { return };
+        let times: Vec<(Rc<Tile>, f64)> = tiles
+            .iter()
+            .filter_map(|t| t.wall_time().map(|w| (t.clone(), w)))
+            .collect();
+        let Some(lead) = times.iter().map(|(_, w)| *w).reduce(f64::max) else {
+            return;
+        };
         let rate = SPEEDS[self.speed.selected() as usize];
         for (t, w) in times {
             if lead - w > SYNC_SLACK {
@@ -575,7 +838,11 @@ impl PlaybackView {
 
     fn set_playing(&self, p: bool) {
         self.playing.set(p);
-        self.play.set_icon_name(if p { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
+        self.play.set_icon_name(if p {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        });
     }
 
     pub fn stop(&self) {
@@ -629,7 +896,11 @@ impl PlaybackView {
             return;
         }
         let (a, b) = self.view.get();
-        let t = self.cursor.get().filter(|c| (a..=b).contains(c)).unwrap_or((a + b) / 2.0);
+        let t = self
+            .cursor
+            .get()
+            .filter(|c| (a..=b).contains(c))
+            .unwrap_or((a + b) / 2.0);
         self.zoom_at(t, factor);
     }
 
@@ -658,14 +929,19 @@ impl PlaybackView {
         let add = |accel: &str, f: fn(&Rc<Self>)| {
             let w = Rc::downgrade(self);
             let action = gtk::CallbackAction::new(move |_, _| {
-                let Some(v) = w.upgrade() else { return glib::Propagation::Proceed };
-                if v.app.current_view() != "playback" {
+                let Some(v) = w.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if v.app.current_view() != "playback" || typing_in_field(&v.app.window) {
                     return glib::Propagation::Proceed;
                 }
                 f(&v);
                 glib::Propagation::Stop
             });
-            ctl.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(action)));
+            ctl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(accel),
+                Some(action),
+            ));
         };
         add("<Shift>Left", |v| v.nudge(-10.0));
         add("<Shift>Right", |v| v.nudge(10.0));
@@ -674,8 +950,12 @@ impl PlaybackView {
         add("bracketleft", |v| v.step_motion(false));
         add("bracketright", |v| v.step_motion(true));
         add("<Control>space", |v| v.toggle_play());
-        add("<Control>equal|<Control>plus|<Control>KP_Add", |v| v.zoom_button(0.5));
-        add("<Control>minus|<Control>KP_Subtract", |v| v.zoom_button(2.0));
+        add("<Control>equal|<Control>plus|<Control>KP_Add", |v| {
+            v.zoom_button(0.5)
+        });
+        add("<Control>minus|<Control>KP_Subtract", |v| {
+            v.zoom_button(2.0)
+        });
         add("<Control>0|<Control>KP_0", |v| v.zoom_button(0.0));
         self.root.add_controller(ctl);
     }
@@ -698,17 +978,22 @@ impl PlaybackView {
         let w = Rc::downgrade(self);
         drag.connect_drag_update(move |_, dx, _| {
             let Some(v) = w.upgrade() else { return };
-            let Some((x0, t0)) = v.drag_from.get() else { return };
+            let Some((x0, t0)) = v.drag_from.get() else {
+                return;
+            };
             if dx.abs() > 4.0 {
                 let t1 = v.t_at(x0 + dx);
-                v.range.set(Some((t0.min(t1).round() as i64, t0.max(t1).round() as i64)));
+                v.range
+                    .set(Some((t0.min(t1).round() as i64, t0.max(t1).round() as i64)));
                 v.timeline.queue_draw();
             }
         });
         let w = Rc::downgrade(self);
         drag.connect_drag_end(move |_, dx, _| {
             let Some(v) = w.upgrade() else { return };
-            let Some((x0, _)) = v.drag_from.take() else { return };
+            let Some((x0, _)) = v.drag_from.take() else {
+                return;
+            };
             if dx.abs() <= 4.0 {
                 v.range.set(None);
                 v.seek(v.t_at(x0));
@@ -717,7 +1002,9 @@ impl PlaybackView {
         });
         self.timeline.add_controller(drag);
 
-        let pan = gtk::GestureDrag::builder().button(gtk::gdk::BUTTON_MIDDLE).build();
+        let pan = gtk::GestureDrag::builder()
+            .button(gtk::gdk::BUTTON_MIDDLE)
+            .build();
         let w = Rc::downgrade(self);
         pan.connect_drag_begin(move |_, _, _| {
             if let Some(v) = w.upgrade() {
@@ -727,7 +1014,9 @@ impl PlaybackView {
         let w = Rc::downgrade(self);
         pan.connect_drag_update(move |_, dx, _| {
             let Some(v) = w.upgrade() else { return };
-            let Some((a, b)) = v.pan_from.get() else { return };
+            let Some((a, b)) = v.pan_from.get() else {
+                return;
+            };
             v.set_view(a - dx / v.timeline.width().max(1) as f64 * (b - a), b - a);
         });
         let w = Rc::downgrade(self);
@@ -751,14 +1040,26 @@ impl PlaybackView {
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let w = Rc::downgrade(self);
         scroll.connect_scroll(move |c, dx, dy| {
-            let Some(v) = w.upgrade() else { return glib::Propagation::Proceed };
+            let Some(v) = w.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
             let (a, b) = v.view.get();
-            let (pan, zoom) = if c.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK) { (dx + dy, 0.0) } else { (dx, dy) };
+            let (pan, zoom) = if c
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+            {
+                (dx + dy, 0.0)
+            } else {
+                (dx, dy)
+            };
             if pan != 0.0 {
                 v.set_view(a + pan * (b - a) * 0.05, b - a);
             }
             if zoom != 0.0 {
-                v.zoom_at(v.t_at(v.pointer_x.get()), 1.25f64.powf(zoom.clamp(-3.0, 3.0)));
+                v.zoom_at(
+                    v.t_at(v.pointer_x.get()),
+                    1.25f64.powf(zoom.clamp(-3.0, 3.0)),
+                );
             }
             glib::Propagation::Stop
         });
@@ -777,11 +1078,19 @@ impl PlaybackView {
 
         // Tick marks and labels, spaced to keep labels ~70 px apart (90 px once they show seconds).
         let span = b - a;
-        let step = [10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0]
-            .into_iter()
-            .find(|s| w / (span / s) >= if *s < 60.0 { 90.0 } else { 70.0 })
-            .unwrap_or(10800.0);
-        let label = |t: f64| if step < 60.0 { app::fmt_time(t as i64) } else { app::fmt_hm(t as i64) };
+        let step = [
+            10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0,
+        ]
+        .into_iter()
+        .find(|s| w / (span / s) >= if *s < 60.0 { 90.0 } else { 70.0 })
+        .unwrap_or(10800.0);
+        let label = |t: f64| {
+            if step < 60.0 {
+                app::fmt_time(t as i64)
+            } else {
+                app::fmt_hm(t as i64)
+            }
+        };
         cr.set_font_size(11.0);
         cr.set_line_width(1.0);
         // Ticks fall on local clock boundaries, not UTC ones, with the offset taken at each tick
@@ -849,7 +1158,12 @@ impl PlaybackView {
             let _ = cr.stroke();
             set((text.0, text.1, text.2, 1.0));
             cr.move_to((xs + 4.0).min(w - 170.0), h - 5.0);
-            let _ = cr.show_text(&format!("{} – {} ({})", app::fmt_time(s), app::fmt_time(e), app::fmt_duration(e - s)));
+            let _ = cr.show_text(&format!(
+                "{} – {} ({})",
+                app::fmt_time(s),
+                app::fmt_time(e),
+                app::fmt_duration(e - s)
+            ));
         }
 
         // Play head.
@@ -872,16 +1186,23 @@ impl PlaybackView {
         (start, (start + 300).min(now() - 5))
     }
 
-    pub fn set_active(&self, active: bool) {
+    pub fn set_active(self: &Rc<Self>, active: bool) {
         if !active {
             self.stop();
+        } else if let Some(t) = self.cursor.get() {
+            // Leaving the view stops the players. Coming back resumes at the play head.
+            self.seek(t);
         }
     }
 
     /// Reconnects every camera at the current position, keeping them in sync. Does nothing
     /// before playback has started.
     pub fn reload_all(self: &Rc<Self>) {
-        if let Some(t) = self.cursor.get().filter(|_| self.tiles.borrow().iter().any(|t| t.cam.borrow().is_some())) {
+        if let Some(t) = self
+            .cursor
+            .get()
+            .filter(|_| self.tiles.borrow().iter().any(|t| t.cam.borrow().is_some()))
+        {
             self.seek(t);
         }
     }
@@ -889,6 +1210,16 @@ impl PlaybackView {
     pub fn refresh(&self) {
         self.timeline.queue_draw();
     }
+}
+
+fn typing_in_field(window: &adw::ApplicationWindow) -> bool {
+    gtk::prelude::RootExt::focus(window).is_some_and(|w| {
+        w.is::<gtk::Text>()
+            || w.is::<gtk::Entry>()
+            || w.is::<gtk::PasswordEntry>()
+            || w.is::<gtk::SearchEntry>()
+            || w.is::<gtk::SpinButton>()
+    })
 }
 
 /// Local midnight after the day starting at `day` (23–25 hours later around a DST change).
@@ -903,5 +1234,9 @@ fn next_tick(t: f64, step: f64) -> f64 {
     let tick = ((t + off) / step).ceil() * step - off;
     // Past a DST change the clock boundaries move; redo it with the offset in force there.
     let off2 = offset(tick);
-    if off2 == off { tick } else { ((t + off2) / step).ceil() * step - off2 }
+    if off2 == off {
+        tick
+    } else {
+        ((t + off2) / step).ceil() * step - off2
+    }
 }

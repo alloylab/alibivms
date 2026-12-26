@@ -61,32 +61,67 @@ pub struct Media {
 }
 
 impl Site {
-    /// Turns an RTSP URL from the NVR into something a player can open. Cloud sites always go
-    /// through the local proxy; direct sites only when `scale` or `proxy` asks for it.
-    pub async fn media(&self, url: String, scale: Option<u32>, proxy: bool) -> anyhow::Result<Media> {
+    /// Turns an RTSP URL from the NVR into something a player can open. Every stream goes
+    /// through the local proxy, so players and ffmpeg never hold the NVR password. Direct
+    /// sites also pin the stream to the configured NVR host.
+    pub async fn media(
+        &self,
+        url: String,
+        scale: Option<u32>,
+        _proxy: bool,
+    ) -> anyhow::Result<Media> {
         let upstream = match self.client.cloud_link() {
-            Some((account, serial)) => Upstream::Cloud { url, account: account.clone(), serial: serial.to_string() },
-            None if !proxy && scale.is_none() => return Ok(Media { url, creds: self.creds.clone(), _proxy: None }),
-            None => Upstream::Direct { url, creds: self.creds.clone() },
+            Some((account, serial)) => Upstream::Cloud {
+                url,
+                account: account.clone(),
+                serial: serial.to_string(),
+            },
+            None => Upstream::Direct {
+                url: pin_rtsp_url(self.client.host(), &url)?,
+                creds: self.creds.clone(),
+            },
         };
         let p = rtsp_proxy::start(upstream, scale).await?;
-        Ok(Media { url: p.local_url.clone(), creds: Credentials { username: String::new(), password: String::new() }, _proxy: Some(p) })
+        Ok(Media {
+            url: p.local_url.clone(),
+            creds: Credentials {
+                username: String::new(),
+                password: String::new(),
+            },
+            _proxy: Some(p),
+        })
     }
 
     pub fn status(&self) -> SiteStatus {
-        self.status.read().unwrap().clone()
+        self.status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn channels(&self) -> Vec<Channel> {
-        self.channels.read().unwrap().clone()
+        self.channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn channel(&self, id: u32) -> Option<Channel> {
-        self.channels.read().unwrap().iter().find(|c| c.id == id).cloned()
+        self.channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
     }
 
     pub fn camera(&self, channel: u32) -> Option<ChannelDeviceInfo> {
-        self.cameras.read().unwrap().iter().find(|c| c.id == channel).cloned()
+        self.cameras
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|c| c.id == channel)
+            .cloned()
     }
 
     fn bump(&self) {
@@ -96,25 +131,34 @@ impl Site {
     async fn refresh(&self) -> lapi::Result<()> {
         let device = self.client.device_info().await?;
         let channels = self.client.channels().await?;
-        let changed = *self.channels.read().unwrap() != channels;
-        *self.channels.write().unwrap() = channels;
+        let changed = *self.channels.read().unwrap_or_else(|e| e.into_inner()) != channels;
+        *self.channels.write().unwrap_or_else(|e| e.into_inner()) = channels;
         let was_online = {
-            let mut st = self.status.write().unwrap();
+            let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
             let online = st.online;
             st.online = true;
             st.error = None;
             st.device = Some(device);
             online
         };
-        if changed || !was_online { self.bump(); }
+        if changed || !was_online {
+            self.bump();
+        }
         // Make cameras usable before optional metadata queries finish.
         if let Ok(cameras) = self.client.channel_device_infos().await {
-            let changed = self.cameras.read().unwrap().len() != cameras.len();
-            *self.cameras.write().unwrap() = cameras;
-            if changed { self.bump(); }
+            let changed = *self.cameras.read().unwrap_or_else(|e| e.into_inner()) != cameras;
+            *self.cameras.write().unwrap_or_else(|e| e.into_inner()) = cameras;
+            if changed {
+                self.bump();
+            }
         }
         if let Ok(time) = self.client.device_time().await {
-            self.status.write().unwrap().time_zone = Some(time.time_zone);
+            let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
+            if st.time_zone.as_deref() != Some(time.time_zone.as_str()) {
+                st.time_zone = Some(time.time_zone);
+                drop(st);
+                self.bump();
+            }
         }
         Ok(())
     }
@@ -123,7 +167,7 @@ impl Site {
     /// warning and a redraw; the same failure every retry is noted at debug.
     fn mark_error(&self, e: &lapi::Error) {
         let error = e.to_string();
-        let mut st = self.status.write().unwrap();
+        let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
         let changed = st.online || st.error.as_deref() != Some(error.as_str());
         st.online = false;
         st.error = Some(error);
@@ -138,7 +182,10 @@ impl Site {
 
     /// Same NVR, same login: the session can be kept across a config edit.
     fn same_connection(a: &SiteConfig, b: &SiteConfig) -> bool {
-        a.nvr_url == b.nvr_url && a.username == b.username && a.password == b.password && a.cloud == b.cloud
+        a.nvr_url == b.nvr_url
+            && a.username == b.username
+            && a.password == b.password
+            && a.cloud == b.cloud
     }
 
     /// A copy under a new config (name, group) that shares the client and current state.
@@ -149,7 +196,12 @@ impl Site {
             creds: self.creds.clone(),
             status: RwLock::new(self.status()),
             channels: RwLock::new(self.channels()),
-            cameras: RwLock::new(self.cameras.read().unwrap().clone()),
+            cameras: RwLock::new(
+                self.cameras
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             download_slots: self.download_slots.clone(),
             stream_starts: self.stream_starts.clone(),
             live_restarts: self.live_restarts.clone(),
@@ -169,7 +221,11 @@ impl Site {
             loop {
                 tokio::time::sleep(KEEPALIVE_EVERY).await;
                 ticks += 1;
-                let r = if ticks.is_multiple_of(REFRESH_EVERY) { self.refresh().await } else { self.client.keep_alive().await };
+                let r = if ticks.is_multiple_of(REFRESH_EVERY) {
+                    self.refresh().await
+                } else {
+                    self.client.keep_alive().await
+                };
                 if let Err(e) = r {
                     self.mark_error(&e);
                     break;
@@ -211,7 +267,7 @@ impl Sites {
     pub fn sync(&self, configs: &[SiteConfig], accounts: &[CloudAccount]) {
         let mut changed_accounts = Vec::new();
         {
-            let mut acc = self.accounts.write().unwrap();
+            let mut acc = self.accounts.write().unwrap_or_else(|e| e.into_inner());
             acc.retain(|name, (cfg, _)| {
                 let keep = accounts.iter().any(|a| a == cfg);
                 if !keep {
@@ -227,15 +283,25 @@ impl Sites {
                     Ok(c) => {
                         acc.insert(a.login_name.clone(), (a.clone(), Arc::new(c)));
                     }
-                    Err(e) => tracing::error!(account = %a.login_name, error = %e, "cannot create Star4Live client"),
+                    Err(e) => {
+                        tracing::error!(account = %a.login_name, error = %e, "cannot create Star4Live client")
+                    }
                 }
             }
         }
-        let mut map = self.map.write().unwrap();
+        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         let mut stopped = Vec::new();
         map.retain(|id, r| {
-            let account_changed = r.site.cfg.cloud.as_ref().is_some_and(|c| changed_accounts.contains(&c.account));
-            let keep = !account_changed && configs.iter().any(|c| &c.id == id && Site::same_connection(c, &r.site.cfg));
+            let account_changed = r
+                .site
+                .cfg
+                .cloud
+                .as_ref()
+                .is_some_and(|c| changed_accounts.contains(&c.account));
+            let keep = !account_changed
+                && configs
+                    .iter()
+                    .any(|c| &c.id == id && Site::same_connection(c, &r.site.cfg));
             if !keep {
                 r.task.abort();
                 stopped.push(r.site.clone());
@@ -251,22 +317,31 @@ impl Sites {
                 }
                 continue;
             }
-            let creds = Credentials { username: cfg.username.clone(), password: cfg.password.clone() };
+            let creds = Credentials {
+                username: cfg.username.clone(),
+                password: cfg.password.clone(),
+            };
             let client = match &cfg.cloud {
                 Some(link) => match self.account(&link.account) {
                     Some(a) => lapi::Client::cloud(a, &link.serial),
                     None => {
                         tracing::error!(site = %cfg.id, account = %link.account, "site's Star4Live account is not signed in");
-                        continue;
+                        Err(lapi::Error::Login(format!(
+                            "Star4Live account {} is not signed in",
+                            link.account
+                        )))
                     }
                 },
                 None => lapi::Client::new(&cfg.nvr_url, &creds),
             };
-            let client = match client {
-                Ok(c) => c,
+            let (client, start_error) = match client {
+                Ok(c) => (c, None),
                 Err(e) => {
                     tracing::error!(site = %cfg.id, error = %e, "cannot create NVR client");
-                    continue;
+                    // Keep the site visible and offline instead of dropping it from the sidebar.
+                    let fallback =
+                        lapi::Client::new("http://127.0.0.1", &creds).expect("loopback client");
+                    (fallback, Some(e.to_string()))
                 }
             };
             let site = Site {
@@ -283,7 +358,18 @@ impl Sites {
                 generation: self.generation.clone(),
             };
             tracing::info!(site = %cfg.id, at = %cfg.location(), "site started");
-            map.insert(cfg.id.clone(), Running::start(site));
+            if let Some(error) = start_error {
+                site.mark_error(&lapi::Error::Argument(error));
+                map.insert(
+                    cfg.id.clone(),
+                    Running {
+                        site: Arc::new(site),
+                        task: tokio::spawn(async {}),
+                    },
+                );
+            } else {
+                map.insert(cfg.id.clone(), Running::start(site));
+            }
         }
         drop(map);
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -295,17 +381,28 @@ impl Sites {
     }
 
     pub fn account(&self, login_name: &str) -> Option<Arc<Account>> {
-        self.accounts.read().unwrap().get(login_name).map(|(_, a)| a.clone())
+        self.accounts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(login_name)
+            .map(|(_, a)| a.clone())
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Site>> {
-        self.map.read().unwrap().get(id).map(|r| r.site.clone())
+        self.map
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .map(|r| r.site.clone())
     }
 
     /// Sites in the order they appear in the config.
     pub fn all(&self, order: &[SiteConfig]) -> Vec<Arc<Site>> {
-        let map = self.map.read().unwrap();
-        order.iter().filter_map(|c| map.get(&c.id).map(|r| r.site.clone())).collect()
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        order
+            .iter()
+            .filter_map(|c| map.get(&c.id).map(|r| r.site.clone()))
+            .collect()
     }
 
     /// Increments whenever any site's status or channel list changes.
@@ -314,13 +411,46 @@ impl Sites {
     }
 
     pub async fn logout_all(&self) {
-        let sites: Vec<_> = self.map.read().unwrap().values().map(|r| r.site.clone()).collect();
-        for s in sites {
-            let _ = s.client.logout().await;
+        let running: Vec<_> = {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *map).into_values().collect()
+        };
+        for r in &running {
+            r.task.abort();
+        }
+        for r in running {
+            let _ = r.site.client.logout().await;
         }
     }
 }
 
+/// Keeps a stream URL on the configured NVR. The path and port come from the NVR; the host
+/// does not, so a rewritten or foreign URL cannot receive the site password.
+fn pin_rtsp_url(nvr_host: &str, url: &str) -> anyhow::Result<String> {
+    let parsed =
+        url::Url::parse(url).map_err(|e| anyhow::anyhow!("NVR returned a bad stream URL: {e}"))?;
+    anyhow::ensure!(
+        parsed.scheme() == "rtsp",
+        "NVR returned a stream URL that is not RTSP"
+    );
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "NVR stream URL must not include a login"
+    );
+    anyhow::ensure!(!nvr_host.is_empty(), "site has no NVR host");
+    let host = if nvr_host.contains(':') && !nvr_host.starts_with('[') {
+        format!("[{nvr_host}]")
+    } else {
+        nvr_host.to_string()
+    };
+    let port = parsed.port().unwrap_or(554);
+    let query = parsed.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Ok(format!("rtsp://{host}:{port}{}{query}", parsed.path()))
+}
+
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }

@@ -40,8 +40,15 @@ pub struct Entry {
 
 impl Audit {
     pub fn new(path: PathBuf) -> Self {
-        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "unknown".into());
-        Self { path: Arc::new(path), user: Arc::new(user), lock: Arc::default(), pending: Arc::default() }
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
+        Self {
+            path: Arc::new(path),
+            user: Arc::new(user),
+            lock: Arc::default(),
+            pending: Arc::default(),
+        }
     }
 
     /// Records an entry in the background; failures are logged, never shown.
@@ -58,7 +65,7 @@ impl Audit {
                 tracing::error!(path = %this.path.display(), error = %e, "audit log write failed");
             }
         });
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|t| !t.is_finished());
         pending.push(task);
     }
@@ -67,17 +74,27 @@ impl Audit {
         if let Some(dir) = self.path.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
-        if tokio::fs::metadata(&*self.path).await.is_ok_and(|m| m.len() >= MAX_BYTES) {
+        if tokio::fs::metadata(&*self.path)
+            .await
+            .is_ok_and(|m| m.len() >= MAX_BYTES)
+        {
             tokio::fs::rename(&*self.path, self.path.with_extension("log.1")).await?;
         }
-        let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(&*self.path).await?;
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&*self.path).await?;
+        crate::config::restrict_file(&self.path);
         f.write_all(line.as_bytes()).await?;
         f.flush().await
     }
 
     /// Waits for every write recorded so far. Call before quitting, under a timeout.
     pub async fn flush(&self) {
-        let tasks = std::mem::take(&mut *self.pending.lock().unwrap());
+        let tasks = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         for t in tasks {
             let _ = t.await;
         }
@@ -95,12 +112,29 @@ mod tests {
         let path = dir.join("audit.log");
         std::fs::write(&path, vec![b'x'; MAX_BYTES as usize]).unwrap();
         let audit = Audit::new(path.clone());
-        audit.record(Entry { action: "test", site: Some("hq".into()), ..Default::default() });
+        audit.record(Entry {
+            action: "test",
+            site: Some("hq".into()),
+            ..Default::default()
+        });
         crate::app::rt().block_on(audit.flush());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""action":"test""#) && text.contains(r#""site":"hq""#) && text.ends_with('\n'));
-        assert_eq!(std::fs::metadata(dir.join("audit.log.1")).unwrap().len(), MAX_BYTES);
-        assert!(audit.pending.lock().unwrap().is_empty());
+        assert!(
+            text.contains(r#""action":"test""#)
+                && text.contains(r#""site":"hq""#)
+                && text.ends_with('\n')
+        );
+        assert_eq!(
+            std::fs::metadata(dir.join("audit.log.1")).unwrap().len(),
+            MAX_BYTES
+        );
+        assert!(
+            audit
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

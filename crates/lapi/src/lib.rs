@@ -25,16 +25,28 @@ pub enum Error {
     /// long a login is not worth retrying: the NVR's own lockout when it reports one, otherwise
     /// this client's hold-off after the rejection.
     #[error("{}", credentials_message(.status_code, .remaining_attempts, .unlock_in))]
-    Credentials { status_code: i64, remaining_attempts: Option<i64>, unlock_in: Option<Duration> },
+    Credentials {
+        status_code: i64,
+        remaining_attempts: Option<i64>,
+        unlock_in: Option<Duration>,
+    },
     #[error("LAPI {url} returned status {code} ({text})")]
-    Status { url: String, code: i64, text: String },
+    Status {
+        url: String,
+        code: i64,
+        text: String,
+    },
     #[error("unexpected response from {url}: {detail}")]
     Decode { url: String, detail: String },
     #[error("bad argument: {0}")]
     Argument(String),
 }
 
-fn credentials_message(status_code: &i64, remaining_attempts: &Option<i64>, unlock_in: &Option<Duration>) -> String {
+fn credentials_message(
+    status_code: &i64,
+    remaining_attempts: &Option<i64>,
+    unlock_in: &Option<Duration>,
+) -> String {
     let mut s = format!("login refused by the NVR (status {status_code})");
     if let Some(n) = remaining_attempts {
         s.push_str(&format!(", {n} attempts left"));
@@ -80,7 +92,11 @@ impl Lockout {
     /// The rejection as an error, if the hold has not passed.
     fn pending(&self) -> Option<Error> {
         let left = self.until.checked_duration_since(Instant::now())?;
-        Some(Error::Credentials { status_code: self.status_code, remaining_attempts: self.remaining_attempts, unlock_in: Some(left) })
+        Some(Error::Credentials {
+            status_code: self.status_code,
+            remaining_attempts: self.remaining_attempts,
+            unlock_in: Some(left),
+        })
     }
 }
 const LOGIN_PATH: &str = "/LAPI/V1.0/System/Security/Login";
@@ -113,7 +129,7 @@ pub struct DeviceInfo {
     pub manufacturer: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ChannelDeviceInfo {
     #[serde(rename = "ID")]
@@ -245,7 +261,10 @@ pub struct Credentials {
 
 impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Credentials").field("username", &self.username).field("password", &"<redacted>").finish()
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
     }
 }
 
@@ -276,11 +295,9 @@ pub struct Client {
 
 impl Client {
     pub fn new(base: &str, creds: &Credentials) -> Result<Self> {
-        let base = url::Url::parse(base).map_err(|e| Error::Argument(format!("bad base url {base}: {e}")))?;
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
+        let base = url::Url::parse(base)
+            .map_err(|e| Error::Argument(format!("bad base url {base}: {e}")))?;
+        let http = http_client(Duration::from_secs(15), Duration::from_secs(5))?;
         Ok(Self {
             http,
             base,
@@ -295,7 +312,13 @@ impl Client {
 
     /// An NVR reached through a Star4Live account, by serial number.
     pub fn cloud(account: Arc<cloud::Account>, serial: &str) -> Result<Self> {
-        let mut c = Self::new("http://cloud.invalid", &Credentials { username: String::new(), password: String::new() })?;
+        let mut c = Self::new(
+            "http://cloud.invalid",
+            &Credentials {
+                username: String::new(),
+                password: String::new(),
+            },
+        )?;
         c.cloud = Some((account, serial.to_string()));
         Ok(c)
     }
@@ -313,11 +336,22 @@ impl Client {
     }
 
     fn url(&self, path_and_query: &str) -> String {
-        format!("{}{}", self.base.as_str().trim_end_matches('/'), path_and_query)
+        format!(
+            "{}{}",
+            self.base.as_str().trim_end_matches('/'),
+            path_and_query
+        )
     }
 
     fn auth_header(&self, s: &Session, method: &Method, uri: &str) -> String {
-        digest::authorization(&self.username, &s.ha1, &s.realm, &s.nonce, method.as_str(), uri)
+        digest::authorization(
+            &self.username,
+            &s.ha1,
+            &s.realm,
+            &s.nonce,
+            method.as_str(),
+            uri,
+        )
     }
 
     /// Makes sure the client is signed in: runs the two-step login and stores the session nonce.
@@ -342,19 +376,34 @@ impl Client {
     }
 
     fn held_rejection(&self) -> Option<Error> {
-        self.lockout.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.pending()
+        self.lockout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .pending()
     }
 
     /// Records a rejected login so it is not retried until the NVR's unlock time (or a default
     /// hold that grows with repeated rejections) has passed.
     fn record_rejection(&self, status_code: i64, data: &serde_json::Value) -> Error {
         let remaining_attempts = json_i64(&data["RemainLockTimes"]);
-        let nvr_unlock = json_i64(&data["RemainUnlockTime"]).filter(|s| *s > 0).map(|s| Duration::from_secs(s as u64));
+        let nvr_unlock = json_i64(&data["RemainUnlockTime"])
+            .filter(|s| *s > 0)
+            .map(|s| Duration::from_secs(s as u64));
         let mut lk = self.lockout.lock().unwrap_or_else(|p| p.into_inner());
         let strikes = lk.as_ref().map_or(1, |l| l.strikes + 1);
         let hold = nvr_unlock.unwrap_or_else(|| rejection_hold(strikes));
-        *lk = Some(Lockout { status_code, remaining_attempts, until: Instant::now() + hold, strikes });
-        Error::Credentials { status_code, remaining_attempts, unlock_in: Some(hold) }
+        *lk = Some(Lockout {
+            status_code,
+            remaining_attempts,
+            until: Instant::now() + hold,
+            strikes,
+        });
+        Error::Credentials {
+            status_code,
+            remaining_attempts,
+            unlock_in: Some(hold),
+        }
     }
 
     /// The login exchange, with the session lock already held.
@@ -371,19 +420,27 @@ impl Client {
             .get(header::WWW_AUTHENTICATE)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| Error::Login("no WWW-Authenticate on login challenge".into()))?;
-        let nonce = digest::parse_nonce(www).ok_or_else(|| Error::Login(format!("no nonce in {www:?}")))?;
+        let nonce =
+            digest::parse_nonce(www).ok_or_else(|| Error::Login(format!("no nonce in {www:?}")))?;
         let realm = digest::parse_realm(www).unwrap_or_else(|| digest::REALM.to_string());
-        let session = Session { ha1: digest::ha1_in_realm(&self.username, &realm, &self.password), nonce, realm };
+        let session = Session {
+            ha1: digest::ha1_in_realm(&self.username, &realm, &self.password),
+            nonce,
+            realm,
+        };
 
         let resp = self
             .http
             .put(self.url(LOGIN_PATH))
             .header(header::COOKIE, "WebLoginHandle=10081124")
-            .header(header::AUTHORIZATION, self.auth_header(&session, &Method::PUT, LOGIN_PATH))
+            .header(
+                header::AUTHORIZATION,
+                self.auth_header(&session, &Method::PUT, LOGIN_PATH),
+            )
             .send()
             .await?;
         let status = resp.status();
-        let body = resp.text().await?;
+        let body = read_text(resp, LOGIN_PATH).await?;
         let parsed: Envelope<serde_json::Value> = serde_json::from_str(&body)
             .map_err(|e| Error::Login(format!("HTTP {status}, undecodable body: {e}")))?;
         if parsed.response.status_code != 0 {
@@ -408,23 +465,37 @@ impl Client {
             return Err(e);
         }
         self.sign_in(&mut guard).await?;
-        guard.clone().ok_or_else(|| Error::Login("not signed in".into()))
+        guard
+            .clone()
+            .ok_or_else(|| Error::Login("not signed in".into()))
     }
 
     /// Sends one request signed with `s`. Callers hold `gate` shared so the nonce is not retired
     /// by a keep-alive while the request is in flight.
-    async fn send(&self, s: &Session, method: &Method, uri: &str, body: Option<String>, form: bool) -> Result<(StatusCode, String)> {
+    async fn send(
+        &self,
+        s: &Session,
+        method: &Method,
+        uri: &str,
+        body: Option<String>,
+        form: bool,
+    ) -> Result<(StatusCode, String)> {
         let mut req = self
             .http
             .request(method.clone(), self.url(uri))
             .header(header::COOKIE, "WebLoginHandle=10081124")
             .header(header::AUTHORIZATION, self.auth_header(s, method, uri));
         if let Some(b) = body {
-            let ct = if form { "application/x-www-form-urlencoded; charset=UTF-8" } else { "application/json" };
+            let ct = if form {
+                "application/x-www-form-urlencoded; charset=UTF-8"
+            } else {
+                "application/json"
+            };
             req = req.header(header::CONTENT_TYPE, ct).body(b);
         }
         let resp = req.send().await?;
-        Ok((resp.status(), resp.text().await?))
+        let status = resp.status();
+        Ok((status, read_text(resp, uri).await?))
     }
 
     /// Logs in again after `used` was refused, unless another request already did or a recent
@@ -446,10 +517,19 @@ impl Client {
     }
 
     /// Sends one LAPI request, logging in again once if the session has lapsed.
-    async fn call<T: DeserializeOwned>(&self, method: Method, uri: &str, body: Option<&serde_json::Value>) -> Result<T> {
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<T> {
         if let Some((account, serial)) = &self.cloud {
             let v = account.lapi(serial, method.as_str(), uri, body).await?;
-            let data = cloud_lapi_data(&v).map_err(|(code, text)| Error::Status { url: uri.into(), code, text })?;
+            let data = cloud_lapi_data(&v).map_err(|(code, text)| Error::Status {
+                url: uri.into(),
+                code,
+                text,
+            })?;
             return serde_json::from_value(data.clone()).map_err(|e| {
                 tracing::warn!(uri, response = %truncate(&v.to_string(), 600), "unexpected LAPI response through Star4Live");
                 Error::Decode { url: uri.into(), detail: e.to_string() }
@@ -465,14 +545,21 @@ impl Client {
                 (status, text, s.nonce)
             };
             // Check the status before decoding Data: error responses carry an empty Data object.
-            let env: std::result::Result<Envelope<serde_json::Value>, _> = serde_json::from_str(&text);
-            let auth_failed = http_auth_failed(status) || env.as_ref().is_ok_and(|e| AUTH_FAILED.contains(&e.response.status_code));
+            let env: std::result::Result<Envelope<serde_json::Value>, _> =
+                serde_json::from_str(&text);
+            let auth_failed = http_auth_failed(status)
+                || env
+                    .as_ref()
+                    .is_ok_and(|e| AUTH_FAILED.contains(&e.response.status_code));
             if auth_failed && !retried {
                 retried = true;
                 self.relogin(&used, uri).await?;
                 continue;
             }
-            let env = env.map_err(|e| Error::Decode { url: uri.into(), detail: format!("HTTP {status}: {e}") })?;
+            let env = env.map_err(|e| Error::Decode {
+                url: uri.into(),
+                detail: format!("HTTP {status}: {e}"),
+            })?;
             if env.response.status_code != 0 {
                 return Err(Error::Status {
                     url: uri.into(),
@@ -481,7 +568,10 @@ impl Client {
                 });
             }
             let data = env.response.data.unwrap_or_default();
-            return serde_json::from_value(data).map_err(|e| Error::Decode { url: uri.into(), detail: e.to_string() });
+            return serde_json::from_value(data).map_err(|e| Error::Decode {
+                url: uri.into(),
+                detail: e.to_string(),
+            });
         }
     }
 
@@ -501,11 +591,14 @@ impl Client {
             .http
             .put(self.url(URI))
             .header(header::COOKIE, "WebLoginHandle=10081124")
-            .header(header::AUTHORIZATION, self.auth_header(&session, &Method::PUT, URI))
+            .header(
+                header::AUTHORIZATION,
+                self.auth_header(&session, &Method::PUT, URI),
+            )
             .send()
             .await?;
         let status = resp.status();
-        let text = resp.text().await?;
+        let text = read_text(resp, URI).await?;
         let env: Option<Envelope<serde_json::Value>> = serde_json::from_str(&text).ok();
         let ok = status.is_success() && env.as_ref().is_some_and(|e| e.response.status_code == 0);
         if !ok {
@@ -520,7 +613,12 @@ impl Client {
             _ => None,
         };
         if let Some(n) = next.filter(|n| !n.is_empty())
-            && let Some(s) = self.session.lock().await.as_mut().filter(|s| s.nonce == session.nonce)
+            && let Some(s) = self
+                .session
+                .lock()
+                .await
+                .as_mut()
+                .filter(|s| s.nonce == session.nonce)
         {
             s.nonce = n;
         }
@@ -531,19 +629,23 @@ impl Client {
         if self.cloud.is_some() {
             return Ok(());
         }
-        let r = self.call::<serde_json::Value>(Method::PUT, "/LAPI/V1.0/System/Security/Logout", None).await;
+        let r = self
+            .call::<serde_json::Value>(Method::PUT, "/LAPI/V1.0/System/Security/Logout", None)
+            .await;
         *self.session.lock().await = None;
         r.map(|_| ())
     }
 
     /// Any LAPI request, returning its `Data` as JSON. For diagnostics.
     pub async fn raw(&self, method: &str, uri: &str) -> Result<serde_json::Value> {
-        let m = Method::from_bytes(method.as_bytes()).map_err(|e| Error::Argument(format!("method {method:?}: {e}")))?;
+        let m = Method::from_bytes(method.as_bytes())
+            .map_err(|e| Error::Argument(format!("method {method:?}: {e}")))?;
         self.call(m, uri, None).await
     }
 
     pub async fn device_info(&self) -> Result<DeviceInfo> {
-        self.call(Method::GET, "/LAPI/V1.0/System/DeviceInfo", None).await
+        self.call(Method::GET, "/LAPI/V1.0/System/DeviceInfo", None)
+            .await
     }
 
     pub async fn device_time(&self) -> Result<DeviceTime> {
@@ -556,7 +658,10 @@ impl Client {
             #[serde(rename = "DeviceInfos", default)]
             infos: Vec<ChannelDeviceInfo>,
         }
-        Ok(self.call::<D>(Method::GET, "/LAPI/V1.0/Channels/System/DeviceInfos", None).await?.infos)
+        Ok(self
+            .call::<D>(Method::GET, "/LAPI/V1.0/Channels/System/DeviceInfos", None)
+            .await?
+            .infos)
     }
 
     /// Channel slots with no camera bound to them, that is, channels removed from the NVR's camera list.
@@ -576,8 +681,19 @@ impl Client {
             infos: Vec<Info>,
         }
         const IDLE: u8 = 2;
-        let d: D = self.call(Method::GET, "/LAPI/V1.0/Channels/System/ChannelDetailInfos", None).await?;
-        let idle: Vec<u32> = d.infos.into_iter().filter(|i| i.status == IDLE).map(|i| i.id).collect();
+        let d: D = self
+            .call(
+                Method::GET,
+                "/LAPI/V1.0/Channels/System/ChannelDetailInfos",
+                None,
+            )
+            .await?;
+        let idle: Vec<u32> = d
+            .infos
+            .into_iter()
+            .filter(|i| i.status == IDLE)
+            .map(|i| i.id)
+            .collect();
         tracing::debug!(host = self.host(), ?idle, "idle channel slots");
         Ok(idle)
     }
@@ -590,7 +706,9 @@ impl Client {
         // losing the list.
         match self.idle_channels().await {
             Ok(idle) => out.retain(|c| !idle.contains(&c.id)),
-            Err(e) => tracing::debug!(host = self.host(), error = %e, "no channel detail infos; keeping idle slots"),
+            Err(e) => {
+                tracing::debug!(host = self.host(), error = %e, "no channel detail infos; keeping idle slots")
+            }
         }
         Ok(out)
     }
@@ -603,7 +721,14 @@ impl Client {
                 .channels(serial)
                 .await?
                 .into_iter()
-                .map(|c| Channel { id: c.number, name: c.name, online: c.online, stream_count: 2, camera_type: CameraType::Unknown, ip: String::new() })
+                .map(|c| Channel {
+                    id: c.number,
+                    name: c.name,
+                    online: c.online,
+                    stream_count: 2,
+                    camera_type: CameraType::Unknown,
+                    ip: String::new(),
+                })
                 .collect());
         }
         #[derive(Deserialize)]
@@ -635,7 +760,9 @@ impl Client {
                 let _shared = self.gate.read().await;
                 let s = self.session().await?;
                 let form = cgi_form(26, &self.username, &s.nonce);
-                let (status, text) = self.send(&s, &Method::POST, CGI_PATH, Some(form), true).await?;
+                let (status, text) = self
+                    .send(&s, &Method::POST, CGI_PATH, Some(form), true)
+                    .await?;
                 (status, text, s.nonce)
             };
             if http_auth_failed(status) && !retried {
@@ -643,16 +770,26 @@ impl Client {
                 self.relogin(&used, CGI_PATH).await?;
                 continue;
             }
-            let resp: Resp = serde_json::from_str(&text)
-                .map_err(|e| Error::Decode { url: CGI_PATH.into(), detail: format!("HTTP {status}: {e}") })?;
+            let resp: Resp = serde_json::from_str(&text).map_err(|e| Error::Decode {
+                url: CGI_PATH.into(),
+                detail: format!("HTTP {status}: {e}"),
+            })?;
             let mut out: Vec<Channel> = resp
                 .list
                 .into_iter()
                 .map(|c| {
-                    let id = c.code.get(c.code.len().saturating_sub(4)..).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0);
+                    let id = c
+                        .code
+                        .get(c.code.len().saturating_sub(4)..)
+                        .and_then(|h| u32::from_str_radix(h, 16).ok())
+                        .unwrap_or(0);
                     Channel {
                         id,
-                        name: if c.name.is_empty() { format!("Channel {id}") } else { c.name },
+                        name: if c.name.is_empty() {
+                            format!("Channel {id}")
+                        } else {
+                            c.name
+                        },
                         online: c.online == 1,
                         stream_count: c.streams,
                         camera_type: c.camera_type.into(),
@@ -678,19 +815,27 @@ impl Client {
         );
         let url = self.call::<D>(Method::GET, &uri, None).await?.url;
         let fixed = with_stream(&url, stream);
-        tracing::info!(host = self.host(), channel, ?stream, nvr_url = %url, url = %fixed, "live stream");
+        tracing::debug!(host = self.host(), channel, ?stream, "live stream");
         Ok(fixed)
     }
 
     /// RTSP URL that replays `begin..end` (UTC seconds). The NVR always returns the main
     /// stream (`/s0/`); the sub stream is selected by rewriting it to `/s1/`, as the web UI does.
-    pub async fn record_url(&self, channel: u32, begin: i64, end: i64, stream: Stream) -> Result<String> {
+    pub async fn record_url(
+        &self,
+        channel: u32,
+        begin: i64,
+        end: i64,
+        stream: Stream,
+    ) -> Result<String> {
         #[derive(Deserialize)]
         struct D {
             #[serde(rename = "URL")]
             url: String,
         }
-        let uri = format!("/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/RecordURL?Begin={begin}&End={end}");
+        let uri = format!(
+            "/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/RecordURL?Begin={begin}&End={end}"
+        );
         let url = self.call::<D>(Method::GET, &uri, None).await?.url;
         Ok(match stream {
             Stream::Main => url,
@@ -712,48 +857,100 @@ impl Client {
             #[serde(rename = "RecordInfos", default)]
             infos: Vec<R>,
         }
-        let uri = format!("/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/0/Records?Begin={begin}&End={end}");
+        let uri = format!(
+            "/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/0/Records?Begin={begin}&End={end}"
+        );
         let d = self.call::<D>(Method::GET, &uri, None).await?;
-        Ok(d.infos.into_iter().map(|r| RecordSegment { begin: r.begin, end: r.end, record_type: r.record_type }).collect())
+        Ok(d.infos
+            .into_iter()
+            .map(|r| RecordSegment {
+                begin: r.begin,
+                end: r.end,
+                record_type: r.record_type,
+            })
+            .collect())
     }
 
     /// Which days of the month (device-local) hold video. Index 0 is day 1.
-    pub async fn daily_distribution(&self, channel: u32, year: i32, month: u32) -> Result<Vec<bool>> {
+    pub async fn daily_distribution(
+        &self,
+        channel: u32,
+        year: i32,
+        month: u32,
+    ) -> Result<Vec<bool>> {
         #[derive(Deserialize)]
         struct D {
             #[serde(rename = "DailyStatus", default)]
             status: Vec<u8>,
         }
-        let uri = format!("/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/0/Records/DailyDistribution?Year={year}&Month={month}");
-        Ok(self.call::<D>(Method::GET, &uri, None).await?.status.into_iter().map(|s| s != 0).collect())
+        let uri = format!(
+            "/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/0/Records/DailyDistribution?Year={year}&Month={month}"
+        );
+        Ok(self
+            .call::<D>(Method::GET, &uri, None)
+            .await?
+            .status
+            .into_iter()
+            .map(|s| s != 0)
+            .collect())
     }
 
     /// Earliest and latest recorded instants across `channels` (UTC seconds; 0 if none).
     pub async fn record_bounds(&self, channels: &[u32]) -> Result<(i64, i64)> {
         let body = serde_json::json!({ "Num": channels.len(), "ChannelList": channels });
-        let e: serde_json::Value = self.call(Method::POST, "/LAPI/V1.0/Channels/Media/Record/Earliest", Some(&body)).await?;
-        let l: serde_json::Value = self.call(Method::POST, "/LAPI/V1.0/Channels/Media/Record/Latest", Some(&body)).await?;
-        Ok((e["Earliest"].as_i64().unwrap_or(0), l["Latest"].as_i64().unwrap_or(0)))
+        let e: serde_json::Value = self
+            .call(
+                Method::POST,
+                "/LAPI/V1.0/Channels/Media/Record/Earliest",
+                Some(&body),
+            )
+            .await?;
+        let l: serde_json::Value = self
+            .call(
+                Method::POST,
+                "/LAPI/V1.0/Channels/Media/Record/Latest",
+                Some(&body),
+            )
+            .await?;
+        Ok((
+            e["Earliest"].as_i64().unwrap_or(0),
+            l["Latest"].as_i64().unwrap_or(0),
+        ))
     }
 
     pub async fn ptz_start(&self, channel: u32, action: PtzAction, speed: u8) -> Result<()> {
         let speed = speed.clamp(1, 9);
-        let body = serde_json::json!({ "PTZCmd": action.start_code(), "Para1": speed, "Para2": speed });
-        self.call::<serde_json::Value>(Method::PUT, &format!("/LAPI/V1.0/Channels/{channel}/PTZ/PTZCtrl"), Some(&body))
-            .await
-            .map(|_| ())
+        let body =
+            serde_json::json!({ "PTZCmd": action.start_code(), "Para1": speed, "Para2": speed });
+        self.call::<serde_json::Value>(
+            Method::PUT,
+            &format!("/LAPI/V1.0/Channels/{channel}/PTZ/PTZCtrl"),
+            Some(&body),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn ptz_stop(&self, channel: u32, action: Option<PtzAction>) -> Result<()> {
         let code = action.map(|a| a.start_code() - 1).unwrap_or(PTZ_ALL_STOP);
         let body = serde_json::json!({ "PTZCmd": code, "Para1": 0, "Para2": 0 });
-        self.call::<serde_json::Value>(Method::PUT, &format!("/LAPI/V1.0/Channels/{channel}/PTZ/PTZCtrl"), Some(&body))
-            .await
-            .map(|_| ())
+        self.call::<serde_json::Value>(
+            Method::PUT,
+            &format!("/LAPI/V1.0/Channels/{channel}/PTZ/PTZCtrl"),
+            Some(&body),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn ptz_presets(&self, channel: u32) -> Result<Vec<Preset>> {
-        let v: serde_json::Value = self.call(Method::GET, &format!("/LAPI/V1.0/Channels/{channel}/PTZ/Presets"), None).await?;
+        let v: serde_json::Value = self
+            .call(
+                Method::GET,
+                &format!("/LAPI/V1.0/Channels/{channel}/PTZ/Presets"),
+                None,
+            )
+            .await?;
         let list = v
             .as_object()
             .and_then(|o| o.values().find(|x| x.is_array()))
@@ -772,19 +969,28 @@ impl Client {
     }
 
     pub async fn ptz_goto_preset(&self, channel: u32, preset_id: u32) -> Result<()> {
-        self.call::<serde_json::Value>(Method::PUT, &format!("/LAPI/V1.0/Channels/{channel}/PTZ/Presets/{preset_id}/Goto"), None)
-            .await
-            .map(|_| ())
+        self.call::<serde_json::Value>(
+            Method::PUT,
+            &format!("/LAPI/V1.0/Channels/{channel}/PTZ/Presets/{preset_id}/Goto"),
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
 /// The `Data` of a LAPI response relayed by Star4Live, or its error code and text. The relay's
 /// copy may carry only `ResponseCode`, use other key casing, or be the bare data.
-fn cloud_lapi_data(v: &serde_json::Value) -> std::result::Result<&serde_json::Value, (i64, String)> {
+fn cloud_lapi_data(
+    v: &serde_json::Value,
+) -> std::result::Result<&serde_json::Value, (i64, String)> {
     let field = |names: &[&str]| names.iter().find_map(|n| v.get(*n));
-    let code = field(&["StatusCode", "statusCode", "ResponseCode", "responseCode"]).and_then(|c| c.as_i64().or_else(|| c.as_str()?.parse().ok()));
+    let code = field(&["StatusCode", "statusCode", "ResponseCode", "responseCode"])
+        .and_then(|c| c.as_i64().or_else(|| c.as_str()?.parse().ok()));
     if let Some(c) = code.filter(|c| *c != 0) {
-        let text = field(&["ResponseString", "responseString", "StatusString"]).and_then(|t| t.as_str()).unwrap_or_default();
+        let text = field(&["ResponseString", "responseString", "StatusString"])
+            .and_then(|t| t.as_str())
+            .unwrap_or_default();
         return Err((c, text.to_string()));
     }
     Ok(field(&["Data", "data"]).unwrap_or(v))
@@ -794,7 +1000,9 @@ fn cloud_lapi_data(v: &serde_json::Value) -> std::result::Result<&serde_json::Va
 fn cgi_form(cmd: u32, username: &str, nonce: &str) -> String {
     let user: String = url::form_urlencoded::byte_serialize(username.as_bytes()).collect();
     let json = serde_json::json!({ "cmd": cmd, "szUserName": user, "u32UserLoginHandle": nonce.parse::<u64>().unwrap_or(0) });
-    url::form_urlencoded::Serializer::new(String::new()).append_pair("json", &json.to_string()).finish()
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("json", &json.to_string())
+        .finish()
 }
 
 fn truncate(s: &str, n: usize) -> &str {
@@ -809,7 +1017,11 @@ fn truncate(s: &str, n: usize) -> &str {
 pub fn with_stream(url: &str, stream: Stream) -> String {
     let want = format!("/s{}/", stream.index());
     let other = format!("/s{}/", 1 - stream.index());
-    let path_start = url.find("://").map(|i| i + 3).and_then(|i| url[i..].find('/').map(|j| i + j)).unwrap_or(0);
+    let path_start = url
+        .find("://")
+        .map(|i| i + 3)
+        .and_then(|i| url[i..].find('/').map(|j| i + j))
+        .unwrap_or(0);
     let (head, path) = url.split_at(path_start);
     // Paths end in `/live` or `/` with no trailing slash after the stream on some firmware.
     let path = format!("{path}/");
@@ -817,16 +1029,42 @@ pub fn with_stream(url: &str, stream: Stream) -> String {
     format!("{head}{}", &fixed[..fixed.len() - 1])
 }
 
-/// Inserts credentials into an RTSP URL returned by the NVR.
-pub fn rtsp_with_credentials(rtsp: &str, creds: &Credentials) -> String {
-    match url::Url::parse(rtsp) {
-        Ok(mut u) => {
-            let _ = u.set_username(&creds.username);
-            let _ = u.set_password(Some(&creds.password));
-            u.to_string()
-        }
-        Err(_) => rtsp.to_string(),
+/// Largest HTTP body a recorder or cloud API may return.
+pub(crate) const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
+
+pub(crate) fn http_client(timeout: Duration, connect: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(connect)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+/// Reads a response body and refuses one larger than [`MAX_HTTP_BODY`].
+pub(crate) async fn read_text(mut resp: reqwest::Response, url: &str) -> Result<String> {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_HTTP_BODY as u64)
+    {
+        return Err(Error::Decode {
+            url: url.into(),
+            detail: "response too large".into(),
+        });
     }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > MAX_HTTP_BODY {
+            return Err(Error::Decode {
+                url: url.into(),
+                detail: "response too large".into(),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|e| Error::Decode {
+        url: url.into(),
+        detail: e.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -838,7 +1076,10 @@ mod tests {
         let body = r#"{"Response":{"ResponseURL":"/LAPI/V1.0/Channels/1/Media/Video/Streams/0/Records","ResponseCode":0,"ResponseString":"Succeed","StatusCode":0,"Data":{"RecordInfos":[{"FileName":"","RecordType":132,"RecordTypes2":0,"Begin":1791924059,"End":1791924221}]}}}"#;
         let e: Envelope<serde_json::Value> = serde_json::from_str(body).unwrap();
         assert_eq!(e.response.status_code, 0);
-        assert_eq!(e.response.data.unwrap()["RecordInfos"][0]["Begin"], 1791924059);
+        assert_eq!(
+            e.response.data.unwrap()["RecordInfos"][0]["Begin"],
+            1791924059
+        );
     }
 
     #[test]
@@ -861,17 +1102,22 @@ mod tests {
 
     #[test]
     fn stream_segment_is_forced() {
-        assert_eq!(with_stream("rtsp://10.9.0.2:554/unicast/c1/s0/live", Stream::Sub), "rtsp://10.9.0.2:554/unicast/c1/s1/live");
-        assert_eq!(with_stream("rtsp://10.9.0.2:554/unicast/c1/s1/live", Stream::Main), "rtsp://10.9.0.2:554/unicast/c1/s0/live");
-        assert_eq!(with_stream("rtsp://10.9.0.2:554/unicast/c1/s1/live", Stream::Sub), "rtsp://10.9.0.2:554/unicast/c1/s1/live");
-        assert_eq!(with_stream("rtsp://h/c1/b1/e2/replay/s0", Stream::Sub), "rtsp://h/c1/b1/e2/replay/s1");
-    }
-
-    #[test]
-    fn rtsp_credentials_are_escaped() {
-        let c = Credentials { username: "admin".into(), password: "p@ss:w/rd".into() };
-        let u = rtsp_with_credentials("rtsp://10.9.0.2:554/c1/b1/e2/replay/s0/", &c);
-        assert_eq!(u, "rtsp://admin:p%40ss%3Aw%2Frd@10.9.0.2:554/c1/b1/e2/replay/s0/");
+        assert_eq!(
+            with_stream("rtsp://10.9.0.2:554/unicast/c1/s0/live", Stream::Sub),
+            "rtsp://10.9.0.2:554/unicast/c1/s1/live"
+        );
+        assert_eq!(
+            with_stream("rtsp://10.9.0.2:554/unicast/c1/s1/live", Stream::Main),
+            "rtsp://10.9.0.2:554/unicast/c1/s0/live"
+        );
+        assert_eq!(
+            with_stream("rtsp://10.9.0.2:554/unicast/c1/s1/live", Stream::Sub),
+            "rtsp://10.9.0.2:554/unicast/c1/s1/live"
+        );
+        assert_eq!(
+            with_stream("rtsp://h/c1/b1/e2/replay/s0", Stream::Sub),
+            "rtsp://h/c1/b1/e2/replay/s1"
+        );
     }
 
     #[test]
@@ -882,7 +1128,10 @@ mod tests {
 
     #[test]
     fn credentials_debug_hides_password() {
-        let c = Credentials { username: "admin".into(), password: "hunter2".into() };
+        let c = Credentials {
+            username: "admin".into(),
+            password: "hunter2".into(),
+        };
         let d = format!("{c:?}");
         assert!(d.contains("admin"), "{d}");
         assert!(!d.contains("hunter2"), "{d}");
@@ -906,36 +1155,74 @@ mod tests {
     }
 
     fn client() -> Client {
-        Client::new("http://10.0.0.1", &Credentials { username: "admin".into(), password: "pw".into() }).unwrap()
+        Client::new(
+            "http://10.0.0.1",
+            &Credentials {
+                username: "admin".into(),
+                password: "pw".into(),
+            },
+        )
+        .unwrap()
     }
 
     #[test]
     fn rejection_uses_nvr_unlock_time_then_default_hold() {
         let c = client();
         // Captured shape: the NVR counts attempts down and reports the lockout once it hits.
-        let e = c.record_rejection(60004, &serde_json::json!({ "RemainLockTimes": "4", "RemainUnlockTime": 0 }));
+        let e = c.record_rejection(
+            60004,
+            &serde_json::json!({ "RemainLockTimes": "4", "RemainUnlockTime": 0 }),
+        );
         match &e {
-            Error::Credentials { status_code: 60004, remaining_attempts: Some(4), unlock_in: Some(d) } => assert_eq!(*d, Duration::from_secs(60)),
+            Error::Credentials {
+                status_code: 60004,
+                remaining_attempts: Some(4),
+                unlock_in: Some(d),
+            } => assert_eq!(*d, Duration::from_secs(60)),
             other => panic!("{other:?}"),
         }
-        assert_eq!(e.to_string(), "login refused by the NVR (status 60004), 4 attempts left, retry in 60s");
+        assert_eq!(
+            e.to_string(),
+            "login refused by the NVR (status 60004), 4 attempts left, retry in 60s"
+        );
         let held = c.held_rejection().expect("held");
-        assert!(matches!(held, Error::Credentials { status_code: 60004, remaining_attempts: Some(4), unlock_in: Some(_) }));
+        assert!(matches!(
+            held,
+            Error::Credentials {
+                status_code: 60004,
+                remaining_attempts: Some(4),
+                unlock_in: Some(_)
+            }
+        ));
 
-        let e = c.record_rejection(60004, &serde_json::json!({ "RemainLockTimes": 0, "RemainUnlockTime": 300 }));
-        assert!(matches!(e, Error::Credentials { unlock_in: Some(d), .. } if d == Duration::from_secs(300)), "{e:?}");
+        let e = c.record_rejection(
+            60004,
+            &serde_json::json!({ "RemainLockTimes": 0, "RemainUnlockTime": 300 }),
+        );
+        assert!(
+            matches!(e, Error::Credentials { unlock_in: Some(d), .. } if d == Duration::from_secs(300)),
+            "{e:?}"
+        );
 
         // No lockout fields at all: the default hold, escalated for the third strike.
         let e = c.record_rejection(60004, &serde_json::json!({}));
-        assert!(matches!(e, Error::Credentials { remaining_attempts: None, unlock_in: Some(d), .. } if d == Duration::from_secs(240)), "{e:?}");
+        assert!(
+            matches!(e, Error::Credentials { remaining_attempts: None, unlock_in: Some(d), .. } if d == Duration::from_secs(240)),
+            "{e:?}"
+        );
     }
 
     #[test]
     fn held_rejection_expires() {
         let c = client();
-        *c.lockout.lock().unwrap() = Some(Lockout { status_code: 1, remaining_attempts: None, until: Instant::now() - Duration::from_secs(1), strikes: 1 });
+        *c.lockout.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lockout {
+            status_code: 1,
+            remaining_attempts: None,
+            until: Instant::now() - Duration::from_secs(1),
+            strikes: 1,
+        });
         assert!(c.held_rejection().is_none());
-        *c.lockout.lock().unwrap() = None;
+        *c.lockout.lock().unwrap_or_else(|e| e.into_inner()) = None;
         assert!(c.held_rejection().is_none());
     }
 

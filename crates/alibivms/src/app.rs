@@ -10,19 +10,27 @@ use crate::{
     download::Downloads,
     sites::Sites,
     thumbnails::Thumbnails,
-    ui::{alerts::Alerts, downloads::DownloadsView, live::LiveView, playback::PlaybackView, sidebar::Sidebar},
+    ui::{
+        alerts::Alerts, downloads::DownloadsView, live::LiveView, playback::PlaybackView,
+        sidebar::Sidebar,
+    },
 };
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 pub fn rt() -> &'static tokio::runtime::Runtime {
-    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio runtime"))
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
 }
 
-/// Runs `fut` on the tokio runtime and hands its result to `then` on the GTK main thread. If the
-/// task panics (or is cancelled with the runtime) there is no result: the panic is logged as an
-/// error and `then` is never called, so callers must not rely on it for cleanup.
-pub fn spawn_bg<F, T>(fut: F, then: impl FnOnce(T) + 'static)
+/// Runs `fut` on the tokio runtime and hands its result to `then` on the GTK main thread.
+/// A panic or cancellation delivers `None`, so callers can restore buttons and busy flags.
+pub fn spawn_bg<F, T>(fut: F, then: impl FnOnce(Option<T>) + 'static)
 where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
@@ -30,9 +38,15 @@ where
     let handle = rt().spawn(fut);
     glib::spawn_future_local(async move {
         match handle.await {
-            Ok(v) => then(v),
-            Err(e) if e.is_panic() => tracing::error!(error = %e, "background task panicked; its result is lost"),
-            Err(e) => tracing::debug!(error = %e, "background task cancelled"),
+            Ok(v) => then(Some(v)),
+            Err(e) if e.is_panic() => {
+                tracing::error!(error = %e, "background task panicked; its result is lost");
+                then(None);
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "background task cancelled");
+                then(None);
+            }
         }
     });
 }
@@ -71,16 +85,25 @@ impl App {
         self.toasts.add_toast(t);
     }
 
-    pub fn save_config(&self) {
-        if let Err(e) = self.cfg.borrow().save() {
-            self.toast(format!("Could not save settings: {e:#}"));
-        } else {
-            self.backups.saved(self);
-        }
+    pub fn save_config(self: &Rc<Self>) {
+        let cfg = self.cfg.borrow().clone();
+        let app = Rc::downgrade(self);
+        spawn_bg(
+            async move { tokio::task::spawn_blocking(move || cfg.save()).await },
+            move |r| {
+                let Some(app) = app.upgrade() else { return };
+                match r {
+                    Some(Ok(Ok(()))) => app.backups.saved(&app),
+                    Some(Ok(Err(e))) => app.toast(format!("Could not save settings: {e:#}")),
+                    Some(Err(e)) => app.toast(format!("Could not save settings: {e}")),
+                    None => app.toast("Could not save settings"),
+                }
+            },
+        );
     }
 
     /// Re-applies the site list after an edit and refreshes the sidebar.
-    pub fn sites_changed(&self) {
+    pub fn sites_changed(self: &Rc<Self>) {
         let _rt = rt().enter();
         let cfg = self.cfg.borrow();
         self.sites.sync(&cfg.sites, &cfg.cloud_accounts);
@@ -89,7 +112,11 @@ impl App {
     }
 
     pub fn site_name(&self, id: &str) -> String {
-        self.cfg.borrow().site(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string())
+        self.cfg
+            .borrow()
+            .site(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// How a camera is shown everywhere: a local name as `NN - Name` (keeping the NVR's channel
@@ -126,14 +153,27 @@ impl App {
     /// Whether to offer PTZ controls, and why: a hand-set mark, the NVR's camera type, or a
     /// camera model known to be PTZ.
     pub fn ptz(&self, cam: &Cam) -> (bool, &'static str) {
-        if let Some(v) = self.cfg.borrow().ptz.get(&cam.site).and_then(|m| m.get(&cam.channel)) {
+        if let Some(v) = self
+            .cfg
+            .borrow()
+            .ptz
+            .get(&cam.site)
+            .and_then(|m| m.get(&cam.channel))
+        {
             return (*v, "set by hand");
         }
         let site = self.sites.get(&cam.site);
-        if site.as_ref().and_then(|s| s.channel(cam.channel)).is_some_and(|c| c.camera_type == lapi::CameraType::Ptz) {
+        if site
+            .as_ref()
+            .and_then(|s| s.channel(cam.channel))
+            .is_some_and(|c| c.camera_type == lapi::CameraType::Ptz)
+        {
             return (true, "NVR reports a PTZ camera");
         }
-        let model = site.and_then(|s| s.camera(cam.channel)).map(|c| c.device_model).unwrap_or_default();
+        let model = site
+            .and_then(|s| s.camera(cam.channel))
+            .map(|c| c.device_model)
+            .unwrap_or_default();
         if is_ptz_model(&model) {
             return (true, "camera model is a known PTZ");
         }
@@ -145,7 +185,10 @@ impl App {
             let mut cfg = self.cfg.borrow_mut();
             match value {
                 Some(v) => {
-                    cfg.ptz.entry(cam.site.clone()).or_default().insert(cam.channel, v);
+                    cfg.ptz
+                        .entry(cam.site.clone())
+                        .or_default()
+                        .insert(cam.channel, v);
                 }
                 None => {
                     if let Some(m) = cfg.ptz.get_mut(&cam.site) {
@@ -160,16 +203,24 @@ impl App {
     }
 
     pub fn is_favorite(&self, cam: &Cam) -> bool {
-        self.cfg.borrow().favorites.iter().any(|f| f.site == cam.site && f.channel == cam.channel)
+        self.cfg
+            .borrow()
+            .favorites
+            .iter()
+            .any(|f| f.site == cam.site && f.channel == cam.channel)
     }
 
     pub fn toggle_favorite(self: &Rc<Self>, cam: &Cam) {
         {
             let mut cfg = self.cfg.borrow_mut();
             let before = cfg.favorites.len();
-            cfg.favorites.retain(|f| !(f.site == cam.site && f.channel == cam.channel));
+            cfg.favorites
+                .retain(|f| !(f.site == cam.site && f.channel == cam.channel));
             if cfg.favorites.len() == before {
-                cfg.favorites.push(crate::config::CamRef { site: cam.site.clone(), channel: cam.channel });
+                cfg.favorites.push(crate::config::CamRef {
+                    site: cam.site.clone(),
+                    channel: cam.channel,
+                });
             }
         }
         self.save_config();
@@ -177,11 +228,18 @@ impl App {
     }
 
     pub fn cam_label(&self, cam: &Cam) -> String {
-        format!("{} · {}", self.site_name(&cam.site), self.channel_name(&cam.site, cam.channel))
+        format!(
+            "{} · {}",
+            self.site_name(&cam.site),
+            self.channel_name(&cam.site, cam.channel)
+        )
     }
 
     pub fn current_view(&self) -> String {
-        self.stack.visible_child_name().map(|s| s.to_string()).unwrap_or_default()
+        self.stack
+            .visible_child_name()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
     }
 
     /// The camera was picked in the sidebar: what that means depends on the open view.
@@ -209,7 +267,10 @@ const PTZ_MODELS: &[&str] = &["ALI-NS7004R"];
 
 pub fn is_ptz_model(model: &str) -> bool {
     let m = model.trim().to_ascii_uppercase();
-    !m.is_empty() && PTZ_MODELS.iter().any(|p| m.starts_with(&p.to_ascii_uppercase()))
+    !m.is_empty()
+        && PTZ_MODELS
+            .iter()
+            .any(|p| m.starts_with(&p.to_ascii_uppercase()))
 }
 
 #[cfg(test)]
@@ -226,9 +287,19 @@ mod tests {
 /// in a tooltip.
 pub fn short_error(e: &str) -> String {
     let l = e.to_ascii_lowercase();
-    let msg = if l.contains("error sending request") || l.contains("connect") || l.contains("timed out") || l.contains("timeout") || l.contains("unreachable") || l.contains("dns") {
+    let msg = if l.contains("error sending request")
+        || l.contains("connect")
+        || l.contains("timed out")
+        || l.contains("timeout")
+        || l.contains("unreachable")
+        || l.contains("dns")
+    {
         "Can't reach the NVR"
-    } else if l.contains("wrong username") || l.contains("login failed") || l.contains("not authorized") || l.contains("rejected the login") {
+    } else if l.contains("wrong username")
+        || l.contains("login failed")
+        || l.contains("not authorized")
+        || l.contains("rejected the login")
+    {
         "The NVR rejected the login"
     } else if l.contains("extra sign-in step") {
         "Star4Live needs you to sign in again"
@@ -246,7 +317,12 @@ pub fn short_error(e: &str) -> String {
 mod error_tests {
     #[test]
     fn short_errors() {
-        assert_eq!(super::short_error("NVR: http: error sending request for url (http://127.0.0.1:9/LAPI/V1.0/System/Security/Login)"), "Can't reach the NVR");
+        assert_eq!(
+            super::short_error(
+                "NVR: http: error sending request for url (http://127.0.0.1:9/LAPI/V1.0/System/Security/Login)"
+            ),
+            "Can't reach the NVR"
+        );
         assert_eq!(super::short_error("End of recording"), "End of recording");
     }
 }
@@ -258,19 +334,31 @@ pub fn local(t: i64) -> Option<glib::DateTime> {
 }
 
 pub fn fmt_time(t: i64) -> String {
-    local(t).and_then(|d| d.format("%H:%M:%S").ok()).map(|s| s.to_string()).unwrap_or_default()
+    local(t)
+        .and_then(|d| d.format("%H:%M:%S").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 pub fn fmt_hm(t: i64) -> String {
-    local(t).and_then(|d| d.format("%H:%M").ok()).map(|s| s.to_string()).unwrap_or_default()
+    local(t)
+        .and_then(|d| d.format("%H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 pub fn fmt_datetime(t: i64) -> String {
-    local(t).and_then(|d| d.format("%Y-%m-%d %H:%M:%S").ok()).map(|s| s.to_string()).unwrap_or_default()
+    local(t)
+        .and_then(|d| d.format("%Y-%m-%d %H:%M:%S").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 pub fn fmt_date(t: i64) -> String {
-    local(t).and_then(|d| d.format("%a %e %b %Y").ok()).map(|s| s.trim().replace("  ", " ")).unwrap_or_default()
+    local(t)
+        .and_then(|d| d.format("%a %e %b %Y").ok())
+        .map(|s| s.trim().replace("  ", " "))
+        .unwrap_or_default()
 }
 
 /// Parses `YYYY-MM-DD HH:MM[:SS]` in local time.
@@ -282,13 +370,17 @@ pub fn parse_datetime(s: &str) -> Option<i64> {
     let mut tp = t.split(':').map(|x| x.parse::<f64>().ok());
     let (h, mi) = (tp.next()??, tp.next()??);
     let sec = tp.next().flatten().unwrap_or(0.0);
-    glib::DateTime::from_local(y, m, day, h as i32, mi as i32, sec).ok().map(|d| d.to_unix())
+    glib::DateTime::from_local(y, m, day, h as i32, mi as i32, sec)
+        .ok()
+        .map(|d| d.to_unix())
 }
 
 /// Local midnight at the start of the day containing `t`.
 pub fn day_start(t: i64) -> i64 {
     local(t)
-        .and_then(|d| glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 0, 0, 0.0).ok())
+        .and_then(|d| {
+            glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 0, 0, 0.0).ok()
+        })
         .map(|d| d.to_unix())
         .unwrap_or(t - t.rem_euclid(86400))
 }
@@ -305,5 +397,9 @@ pub fn fmt_duration(s: i64) -> String {
 }
 
 pub fn fmt_size(b: u64) -> String {
-    if b > 1_000_000_000 { format!("{:.2} GB", b as f64 / 1e9) } else { format!("{:.1} MB", b as f64 / 1e6) }
+    if b > 1_000_000_000 {
+        format!("{:.2} GB", b as f64 / 1e9)
+    } else {
+        format!("{:.1} MB", b as f64 / 1e6)
+    }
 }

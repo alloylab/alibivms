@@ -27,15 +27,38 @@ impl Log {
         let (tx, rx) = mpsc::sync_channel::<String>(256);
         std::thread::spawn(move || {
             let _ = append(&path, concat!("start ", env!("CARGO_PKG_VERSION")));
-            for line in rx { let _ = append(&path, &line); }
+            for line in rx {
+                let _ = append(&path, &line);
+            }
         });
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let at = info.location().map(|l| l.to_string()).unwrap_or_default();
-            let _ = append(&dir.join("crash.log"), &format!("panic {} {at}", env!("CARGO_PKG_VERSION")));
+            let _ = append(
+                &dir.join("crash.log"),
+                &format!("panic {} {at}", env!("CARGO_PKG_VERSION")),
+            );
             previous(info);
         }));
         Self(tx)
+    }
+}
+
+/// Records only the static `message` field. Other fields can contain RTSP URLs.
+#[derive(Default)]
+struct StaticMessage(String);
+
+impl tracing::field::Visit for StaticMessage {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = value.to_string();
+        }
     }
 }
 
@@ -43,7 +66,15 @@ impl<S: Subscriber> Layer<S> for Log {
     fn on_event(&self, event: &Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         let m = event.metadata();
         if m.target().starts_with("alibivms") || m.target().starts_with("lapi") {
-            let _ = self.0.try_send(format!("{} {} {}", m.level(), m.target(), m.name()));
+            let mut message = StaticMessage::default();
+            event.record(&mut message);
+            let _ = self.0.try_send(format!(
+                "{} {} {} {}",
+                m.level(),
+                m.target(),
+                m.name(),
+                message.0
+            ));
         }
     }
 }

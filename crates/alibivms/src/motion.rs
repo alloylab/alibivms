@@ -65,10 +65,18 @@ impl Tracker {
     pub fn feed(&mut self, cam: &Cam, segs: &[RecordSegment], now: i64) -> Option<Alert> {
         let first = !self.cams.contains_key(cam);
         let st = self.cams.entry(cam.clone()).or_default();
-        let mut fresh: Vec<&RecordSegment> = segs.iter().filter(|s| is_motion(s) && !st.seen.contains_key(&s.begin)).collect();
+        let mut fresh: Vec<&RecordSegment> = segs
+            .iter()
+            .filter(|s| is_motion(s) && !st.seen.contains_key(&s.begin))
+            .collect();
         // Keep what this search returned, and older entries until they leave the window.
-        let returned: BTreeSet<i64> = segs.iter().filter(|s| is_motion(s)).map(|s| s.begin).collect();
-        st.seen.retain(|b, e| returned.contains(b) || *e >= now - WINDOW - 60);
+        let returned: BTreeSet<i64> = segs
+            .iter()
+            .filter(|s| is_motion(s))
+            .map(|s| s.begin)
+            .collect();
+        st.seen
+            .retain(|b, e| returned.contains(b) || *e >= now - WINDOW - 60);
         for s in segs.iter().filter(|s| is_motion(s)) {
             let e = st.seen.entry(s.begin).or_insert(s.end);
             *e = (*e).max(s.end);
@@ -78,7 +86,11 @@ impl Tracker {
         }
         fresh.sort_by_key(|s| s.begin);
         st.last_alert = Some(now);
-        Some(Alert { cam: cam.clone(), begin: fresh[0].begin, end: fresh.iter().map(|s| s.end).max().unwrap_or(fresh[0].end) })
+        Some(Alert {
+            cam: cam.clone(),
+            begin: fresh[0].begin,
+            end: fresh.iter().map(|s| s.end).max().unwrap_or(fresh[0].end),
+        })
     }
 
     /// Forgets cameras no longer watched, so turning alerts back on starts quietly.
@@ -88,8 +100,12 @@ impl Tracker {
 }
 
 /// Starts the poller on the tokio runtime; alerts arrive on `tx` until its receiver is dropped.
-pub fn spawn(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSender<Alert>) {
-    crate::app::rt().spawn(run(sites, watched, tx));
+pub fn spawn(
+    sites: Sites,
+    watched: Watched,
+    tx: tokio::sync::mpsc::UnboundedSender<Alert>,
+) -> tokio::task::JoinHandle<()> {
+    crate::app::rt().spawn(run(sites, watched, tx))
 }
 
 #[derive(Default)]
@@ -108,7 +124,8 @@ impl Poll {
 
     fn begin(&self, t: i64) -> i64 {
         // Overlap the previous request and bound catch-up after extended outages.
-        self.last_success.map_or(t - WINDOW, |last| (last - 60).clamp(t - 86400, t - WINDOW))
+        self.last_success
+            .map_or(t - WINDOW, |last| (last - 60).clamp(t - 86400, t - WINDOW))
     }
 }
 
@@ -123,10 +140,21 @@ async fn run(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSen
         tokio::select! {
             _ = tx.closed() => return,
             result = jobs.join_next(), if !jobs.is_empty() => {
-                let Some(Ok((cam, t, result))) = result else { continue };
+                let Some(joined) = result else { continue };
+                let Ok((cam, t, result)) = joined else {
+                    // A panicked task cannot name its camera. Clear every running flag so no
+                    // camera stays stuck until the process restarts.
+                    for poll in polls.values_mut() {
+                        if poll.running {
+                            poll.running = false;
+                            poll.fail();
+                        }
+                    }
+                    continue;
+                };
                 let Some(poll) = polls.get_mut(&cam) else { continue };
                 poll.running = false;
-                if !watched.read().unwrap().get(&cam.site).is_some_and(|s| s.contains(&cam.channel)) {
+                if !watched.read().unwrap_or_else(|e| e.into_inner()).get(&cam.site).is_some_and(|s| s.contains(&cam.channel)) {
                     continue;
                 }
                 match result {
@@ -143,7 +171,7 @@ async fn run(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSen
                 }
             }
             _ = tick.tick() => {
-                let watch = watched.read().unwrap().clone();
+                let watch = watched.read().unwrap_or_else(|e| e.into_inner()).clone();
                 let selected = |c: &Cam| watch.get(&c.site).is_some_and(|s| s.contains(&c.channel));
                 tracker.retain(selected);
                 polls.retain(|cam, p| p.running || selected(cam));
@@ -161,17 +189,24 @@ async fn run(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSen
                         poll.running = true;
                         let (site, sem, begin) = (site.clone(), sem.clone(), poll.begin(now()));
                         jobs.spawn(async move {
-                            tokio::time::sleep(gap * i as u32).await;
-                            let _slot = sem.acquire().await;
-                            let t = now();
-                            let r = match tokio::time::timeout(REQUEST_TIMEOUT, site.client.records(channel, begin, t + 60)).await {
-                                Ok(r) => r.map_err(|e| e.to_string()),
-                                Err(_) => Err("timed out".into()),
+                            let cam_for_panic = cam.clone();
+                            let work = async move {
+                                tokio::time::sleep(gap * i as u32).await;
+                                let _slot = sem.acquire().await;
+                                let t = now();
+                                let r = match tokio::time::timeout(REQUEST_TIMEOUT, site.client.records(channel, begin, t + 60)).await {
+                                    Ok(r) => r.map_err(|e| e.to_string()),
+                                    Err(_) => Err("timed out".into()),
+                                };
+                                if r.is_ok() {
+                                    site.motion_searches.write().unwrap_or_else(|e| e.into_inner()).insert(channel, t);
+                                }
+                                (cam, t, r)
                             };
-                            if r.is_ok() {
-                                site.motion_searches.write().unwrap().insert(channel, t);
+                            match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(work)).await {
+                                Ok(v) => v,
+                                Err(_) => (cam_for_panic, now(), Err("motion poll panicked".into())),
                             }
-                            (cam, t, r)
                         });
                     }
                 }
@@ -185,11 +220,18 @@ mod tests {
     use super::*;
 
     fn seg(begin: i64, end: i64, motion: bool) -> RecordSegment {
-        RecordSegment { begin, end, record_type: if motion { 132 } else { 128 } }
+        RecordSegment {
+            begin,
+            end,
+            record_type: if motion { 132 } else { 128 },
+        }
     }
 
     fn cam(ch: u32) -> Cam {
-        Cam { site: "hq".into(), channel: ch }
+        Cam {
+            site: "hq".into(),
+            channel: ch,
+        }
     }
 
     #[test]
@@ -205,8 +247,21 @@ mod tests {
         let mut t = Tracker::default();
         assert_eq!(t.feed(&cam(1), &[seg(0, 50, false)], 100), None);
         // Normal recording is not motion.
-        assert_eq!(t.feed(&cam(1), &[seg(0, 50, false), seg(50, 130, false)], 130), None);
-        let a = t.feed(&cam(1), &[seg(50, 130, false), seg(130, 150, true), seg(150, 170, true)], 200).unwrap();
+        assert_eq!(
+            t.feed(&cam(1), &[seg(0, 50, false), seg(50, 130, false)], 130),
+            None
+        );
+        let a = t
+            .feed(
+                &cam(1),
+                &[
+                    seg(50, 130, false),
+                    seg(130, 150, true),
+                    seg(150, 170, true),
+                ],
+                200,
+            )
+            .unwrap();
         assert_eq!((a.cam, a.begin, a.end), (cam(1), 130, 170));
         // Other cameras are tracked on their own.
         assert_eq!(t.feed(&cam(2), &[seg(130, 150, true)], 200), None);
@@ -218,9 +273,17 @@ mod tests {
         t.feed(&cam(1), &[], 0);
         assert!(t.feed(&cam(1), &[seg(10, 20, true)], 30).is_some());
         // Within two minutes: suppressed, but remembered.
-        assert_eq!(t.feed(&cam(1), &[seg(10, 20, true), seg(60, 70, true)], 90), None);
-        assert_eq!(t.feed(&cam(1), &[seg(10, 20, true), seg(60, 70, true)], 200), None);
-        let a = t.feed(&cam(1), &[seg(60, 70, true), seg(180, 190, true)], 210).unwrap();
+        assert_eq!(
+            t.feed(&cam(1), &[seg(10, 20, true), seg(60, 70, true)], 90),
+            None
+        );
+        assert_eq!(
+            t.feed(&cam(1), &[seg(10, 20, true), seg(60, 70, true)], 200),
+            None
+        );
+        let a = t
+            .feed(&cam(1), &[seg(60, 70, true), seg(180, 190, true)], 210)
+            .unwrap();
         assert_eq!(a.begin, 180);
     }
 
@@ -246,9 +309,14 @@ mod tests {
 
     #[test]
     fn retries_are_independent_and_catch_up() {
-        let mut failed = Poll { last_success: Some(1000), ..Default::default() };
+        let mut failed = Poll {
+            last_success: Some(1000),
+            ..Default::default()
+        };
         let sibling = Poll::default();
-        for _ in 0..10 { failed.fail(); }
+        for _ in 0..10 {
+            failed.fail();
+        }
         assert_eq!(failed.failures, MAX_BACKOFF);
         assert!(sibling.retry.is_none());
         assert_eq!(failed.begin(2000), 940);

@@ -26,7 +26,12 @@ use crate::{
 type WallAction = fn(&Rc<LiveView>);
 
 /// Toolbar text for each grid size.
-const LAYOUT_LABELS: [(&str, &str); 4] = [("1", "One camera"), ("2×2", "2 × 2 grid"), ("3×3", "3 × 3 grid"), ("4×4", "4 × 4 grid")];
+const LAYOUT_LABELS: [(&str, &str); 4] = [
+    ("1", "One camera"),
+    ("2×2", "2 × 2 grid"),
+    ("3×3", "3 × 3 grid"),
+    ("4×4", "4 × 4 grid"),
+];
 
 const HINT: [&str; 5] = [
     "Pick cameras on the left, or drag them onto a tile",
@@ -65,12 +70,19 @@ pub struct LiveView {
 impl LiveView {
     pub fn new(app: &Rc<App>) -> Rc<Self> {
         // Wall selector, Save, and a menu for the rarer wall actions, linked together.
-        let wall_label = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(22).use_markup(true).build();
+        let wall_label = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(22)
+            .use_markup(true)
+            .build();
         let selector = gtk::Box::builder().spacing(6).build();
         selector.append(&gtk::Image::from_icon_name("view-grid-symbolic"));
         selector.append(&wall_label);
         selector.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-        let wall_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["navigation-sidebar"]).build();
+        let wall_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
         wall_list.set_placeholder(Some(
             &gtk::Label::builder()
                 .label("No saved walls yet.\nUse Save as… to keep this grid.")
@@ -82,10 +94,24 @@ impl LiveView {
                 .margin_end(12)
                 .build(),
         ));
-        let scroll = gtk::ScrolledWindow::builder().child(&wall_list).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(420).min_content_width(260).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&wall_list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(420)
+            .min_content_width(260)
+            .build();
         let popover = gtk::Popover::builder().child(&scroll).build();
-        let wall_button = gtk::MenuButton::builder().child(&selector).popover(&popover).tooltip_text("Saved walls (Ctrl+Alt+1…9)").build();
-        let save = gtk::Button::builder().label("Save").action_name("win.wall-save").tooltip_text("Save the grid to this wall").build();
+        let wall_button = gtk::MenuButton::builder()
+            .child(&selector)
+            .popover(&popover)
+            .tooltip_text("Saved walls (Ctrl+Alt+1…9)")
+            .build();
+        let save = gtk::Button::builder()
+            .label("Save")
+            .action_name("win.wall-save")
+            .tooltip_text("Save the grid to this wall")
+            .build();
         let menu = gio::Menu::new();
         let edit = gio::Menu::new();
         edit.append(Some("Save as…"), Some("win.wall-save-as"));
@@ -94,7 +120,11 @@ impl LiveView {
         let danger = gio::Menu::new();
         danger.append(Some("Delete"), Some("win.wall-delete"));
         menu.append_section(None, &danger);
-        let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).tooltip_text("More wall actions").build();
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .tooltip_text("More wall actions")
+            .build();
         let wall_box = gtk::Box::builder().css_classes(["linked"]).build();
         wall_box.append(&wall_button);
         wall_box.append(&save);
@@ -104,7 +134,10 @@ impl LiveView {
         let layout_box = gtk::Box::builder().css_classes(["linked"]).build();
         let mut layout_buttons: Vec<gtk::ToggleButton> = Vec::with_capacity(LAYOUTS.len());
         for (label, tip) in LAYOUT_LABELS {
-            let b = gtk::ToggleButton::builder().label(label).tooltip_text(tip).build();
+            let b = gtk::ToggleButton::builder()
+                .label(label)
+                .tooltip_text(tip)
+                .build();
             if let Some(first) = layout_buttons.first() {
                 b.set_group(Some(first));
             }
@@ -114,25 +147,40 @@ impl LiveView {
 
         // Tour: start/stop, and how long each wall stays up.
         let tour_content = gtk::Box::builder().spacing(6).build();
-        tour_content.append(&gtk::Image::from_icon_name("media-playlist-repeat-symbolic"));
+        tour_content.append(&gtk::Image::from_icon_name(
+            "media-playlist-repeat-symbolic",
+        ));
         tour_content.append(&gtk::Label::new(Some("Tour")));
         let tour_button = gtk::ToggleButton::builder().child(&tour_content).build();
         let every = gio::Menu::new();
         for secs in TOUR_SECS {
-            every.append(Some(&tour_label(secs)), Some(&format!("win.tour-every({secs})")));
+            every.append(
+                Some(&tour_label(secs)),
+                Some(&format!("win.tour-every({secs})")),
+            );
         }
         let every_menu = gio::Menu::new();
         every_menu.append_section(Some("Show each wall for"), &every);
-        let every_button = gtk::MenuButton::builder().icon_name("pan-down-symbolic").menu_model(&every_menu).tooltip_text("Tour interval").build();
+        let every_button = gtk::MenuButton::builder()
+            .icon_name("pan-down-symbolic")
+            .menu_model(&every_menu)
+            .tooltip_text("Tour interval")
+            .build();
         let tour_box = gtk::Box::builder().css_classes(["linked"]).build();
         tour_box.append(&tour_button);
         tour_box.append(&every_button);
 
-        let clear = gtk::Button::builder().label("Clear").tooltip_text("Empty every tile").build();
+        let clear = gtk::Button::builder()
+            .label("Clear")
+            .tooltip_text("Empty every tile")
+            .build();
         let hint = crate::ui::tips_button(&HINT);
         hint.set_halign(gtk::Align::End);
         hint.set_hexpand(true);
-        let bar = gtk::Box::builder().spacing(6).css_classes(["toolbar"]).build();
+        let bar = gtk::Box::builder()
+            .spacing(6)
+            .css_classes(["toolbar"])
+            .build();
         bar.append(&wall_box);
         bar.append(&tour_box);
         bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -140,7 +188,15 @@ impl LiveView {
         bar.append(&clear);
         bar.append(&hint);
 
-        let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).row_spacing(2).column_spacing(2).hexpand(true).vexpand(true).css_classes(["video-grid"]).build();
+        let grid = gtk::Grid::builder()
+            .row_homogeneous(true)
+            .column_homogeneous(true)
+            .row_spacing(2)
+            .column_spacing(2)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["video-grid"])
+            .build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&bar);
         root.append(&grid);
@@ -213,7 +269,9 @@ impl LiveView {
         let act = gio::SimpleAction::new("wall", Some(glib::VariantTy::INT32));
         let w = Rc::downgrade(self);
         act.connect_activate(move |_, p| {
-            let (Some(v), Some(n)) = (w.upgrade(), p.and_then(|p| p.get::<i32>())) else { return };
+            let (Some(v), Some(n)) = (w.upgrade(), p.and_then(|p| p.get::<i32>())) else {
+                return;
+            };
             if n < 1 || n as usize > v.app.cfg.borrow().walls.len() {
                 v.app.toast(format!("No wall saved as number {n}"));
                 return;
@@ -221,7 +279,12 @@ impl LiveView {
             v.load_wall(n as usize - 1);
         });
         win.add_action(&act);
-        let simple: [(&str, WallAction); 4] = [("wall-save", Self::save_wall), ("wall-save-as", Self::save_wall_as), ("wall-rename", Self::rename_wall), ("wall-delete", Self::delete_wall)];
+        let simple: [(&str, WallAction); 4] = [
+            ("wall-save", Self::save_wall),
+            ("wall-save-as", Self::save_wall_as),
+            ("wall-rename", Self::rename_wall),
+            ("wall-delete", Self::delete_wall),
+        ];
         for (name, f) in simple {
             let act = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(self);
@@ -233,10 +296,16 @@ impl LiveView {
             win.add_action(&act);
         }
         let secs = self.app.cfg.borrow().tour_secs;
-        let act = gio::SimpleAction::new_stateful("tour-every", Some(glib::VariantTy::INT32), &(secs as i32).to_variant());
+        let act = gio::SimpleAction::new_stateful(
+            "tour-every",
+            Some(glib::VariantTy::INT32),
+            &(secs as i32).to_variant(),
+        );
         let w = Rc::downgrade(self);
         act.connect_activate(move |a, p| {
-            let (Some(v), Some(secs)) = (w.upgrade(), p.and_then(|p| p.get::<i32>())) else { return };
+            let (Some(v), Some(secs)) = (w.upgrade(), p.and_then(|p| p.get::<i32>())) else {
+                return;
+            };
             a.set_state(&secs.to_variant());
             v.app.cfg.borrow_mut().tour_secs = secs as u32;
             v.app.save_config();
@@ -249,7 +318,10 @@ impl LiveView {
         self.update_tour_tip();
         if let Some(application) = win.application() {
             for n in 1..=9 {
-                application.set_accels_for_action(&format!("win.wall({n})"), &[&format!("<Control><Alt>{n}")]);
+                application.set_accels_for_action(
+                    &format!("win.wall({n})"),
+                    &[&format!("<Control><Alt>{n}")],
+                );
             }
         }
     }
@@ -260,20 +332,32 @@ impl LiveView {
         let keys = gtk::EventControllerKey::new();
         let w = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(v) = w.upgrade() else { return glib::Propagation::Proceed };
-            let mods = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SUPER_MASK;
+            let Some(v) = w.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let mods = gtk::gdk::ModifierType::CONTROL_MASK
+                | gtk::gdk::ModifierType::ALT_MASK
+                | gtk::gdk::ModifierType::SUPER_MASK;
             if v.app.current_view() != "live" || state.intersects(mods) {
                 return glib::Propagation::Proceed;
             }
             let focus = gtk::prelude::GtkWindowExt::focus(&v.app.window);
-            if focus.as_ref().is_some_and(|f| f.is::<gtk::Text>() || f.ancestor(adw::Dialog::static_type()).is_some()) {
+            if focus.as_ref().is_some_and(|f| {
+                f.is::<gtk::Text>() || f.ancestor(adw::Dialog::static_type()).is_some()
+            }) {
                 return glib::Propagation::Proceed;
             }
             let in_grid = focus.as_ref().is_none_or(|f| f.is_ancestor(&v.root));
             let i = v.focus.get();
-            if let Some(n) = key.to_unicode().and_then(|c| c.to_digit(10)).filter(|n| (1..=9).contains(n)) {
+            if let Some(n) = key
+                .to_unicode()
+                .and_then(|c| c.to_digit(10))
+                .filter(|n| (1..=9).contains(n))
+            {
                 let n = n as usize - 1;
-                let Some(t) = v.tiles.borrow().get(n).cloned() else { return glib::Propagation::Proceed };
+                let Some(t) = v.tiles.borrow().get(n).cloned() else {
+                    return glib::Propagation::Proceed;
+                };
                 v.set_focus(n);
                 t.root.grab_focus();
                 if v.solo.get().is_some_and(|s| s != n) {
@@ -286,7 +370,9 @@ impl LiveView {
             match key {
                 Key::Return | Key::KP_Enter | Key::ISO_Enter if in_grid => v.toggle_solo(i),
                 Key::Delete | Key::KP_Delete if in_grid => {
-                    let Some(t) = v.tiles.borrow().get(i).cloned() else { return glib::Propagation::Proceed };
+                    let Some(t) = v.tiles.borrow().get(i).cloned() else {
+                        return glib::Propagation::Proceed;
+                    };
                     if t.cam.borrow().is_none() {
                         return glib::Propagation::Proceed;
                     }
@@ -320,9 +406,13 @@ impl LiveView {
                 t
             });
             let want = saved.get(i).cloned().flatten();
-            let cam = want.as_ref().map(|c| Cam { site: c.site.clone(), channel: c.channel });
+            let cam = want.as_ref().map(|c| Cam {
+                site: c.site.clone(),
+                channel: c.channel,
+            });
             let main = want.as_ref().is_some_and(|c| c.main);
-            let same = *tile.cam.borrow() == cam && (cam.is_none() || (tile.stream() == lapi::Stream::Main) == main);
+            let same = *tile.cam.borrow() == cam
+                && (cam.is_none() || (tile.stream() == lapi::Stream::Main) == main);
             if !same {
                 // Clear first: zoom, sound and PTZ state belong to the old camera, and the
                 // stream toggle handler stays quiet while no camera is assigned.
@@ -358,7 +448,13 @@ impl LiveView {
         let me = Rc::downgrade(tile);
         *tile.on_audio.borrow_mut() = Some(weak_fn(self, move |v| {
             let Some(me) = me.upgrade() else { return };
-            let others: Vec<_> = v.tiles.borrow().iter().filter(|t| !Rc::ptr_eq(t, &me) && t.audio_on()).cloned().collect();
+            let others: Vec<_> = v
+                .tiles
+                .borrow()
+                .iter()
+                .filter(|t| !Rc::ptr_eq(t, &me) && t.audio_on())
+                .cloned()
+                .collect();
             for t in others {
                 t.set_audio(false);
             }
@@ -372,7 +468,9 @@ impl LiveView {
         }));
         *tile.on_enlarge.borrow_mut() = Some(weak_fn(self, move |v| v.toggle_solo(i)));
         // Left click selects, a double click enlarges; the right button has its own menu.
-        let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_PRIMARY).build();
+        let click = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_PRIMARY)
+            .build();
         let w = Rc::downgrade(self);
         let t = Rc::downgrade(tile);
         click.connect_pressed(move |_, n, _, _| {
@@ -391,7 +489,11 @@ impl LiveView {
     fn arrange(&self) {
         let tiles = self.tiles.borrow();
         for (i, t) in tiles.iter().enumerate() {
-            t.set_enlarged(self.solo.get() == Some(i), self.solo.get().is_some_and(|solo| solo != i), self.active.get());
+            t.set_enlarged(
+                self.solo.get() == Some(i),
+                self.solo.get().is_some_and(|solo| solo != i),
+                self.active.get(),
+            );
         }
         match self.solo.get().and_then(|i| tiles.get(i)) {
             Some(t) => fill_grid(&self.grid, std::slice::from_ref(t)),
@@ -411,7 +513,11 @@ impl LiveView {
     }
 
     fn toggle_solo(&self, i: usize) {
-        self.solo.set(if self.solo.get() == Some(i) { None } else { Some(i) });
+        self.solo.set(if self.solo.get() == Some(i) {
+            None
+        } else {
+            Some(i)
+        });
         self.arrange();
     }
 
@@ -451,7 +557,10 @@ impl LiveView {
         let tiles = self.tiles.borrow().clone();
         // One camera enlarged: show the picked camera there instead.
         if let Some(i) = self.solo.get() {
-            match tiles.iter().position(|t| t.cam.borrow().as_ref() == Some(&cam)) {
+            match tiles
+                .iter()
+                .position(|t| t.cam.borrow().as_ref() == Some(&cam))
+            {
                 Some(j) if j != i => {
                     self.solo.set(Some(j));
                     self.arrange();
@@ -462,11 +571,17 @@ impl LiveView {
             }
             return;
         }
-        if let Some(existing) = tiles.iter().position(|t| t.cam.borrow().as_ref() == Some(&cam)) {
+        if let Some(existing) = tiles
+            .iter()
+            .position(|t| t.cam.borrow().as_ref() == Some(&cam))
+        {
             self.set_focus(existing);
             return;
         }
-        let i = tiles.iter().position(|t| t.cam.borrow().is_none()).unwrap_or(self.focus.get());
+        let i = tiles
+            .iter()
+            .position(|t| t.cam.borrow().is_none())
+            .unwrap_or(self.focus.get());
         tiles[i].set_cam(Some(cam));
         self.set_focus((i + 1) % tiles.len());
         self.save();
@@ -503,7 +618,13 @@ impl LiveView {
         self.tiles
             .borrow()
             .iter()
-            .map(|t| t.cam.borrow().as_ref().map(|c| LiveCam { site: c.site.clone(), channel: c.channel, main: t.stream() == lapi::Stream::Main }))
+            .map(|t| {
+                t.cam.borrow().as_ref().map(|c| LiveCam {
+                    site: c.site.clone(),
+                    channel: c.channel,
+                    main: t.stream() == lapi::Stream::Main,
+                })
+            })
             .collect()
     }
 
@@ -513,7 +634,9 @@ impl LiveView {
     fn load_wall(self: &Rc<Self>, i: usize) {
         {
             let mut cfg = self.app.cfg.borrow_mut();
-            let Some(w) = cfg.walls.get(i).cloned() else { return };
+            let Some(w) = cfg.walls.get(i).cloned() else {
+                return;
+            };
             cfg.layout = walls::snap_layout(w.layout);
             cfg.live = walls::resize(&w.tiles, cfg.layout);
             cfg.active_wall = Some(w.name);
@@ -550,7 +673,11 @@ impl LiveView {
             {
                 let mut cfg = v.app.cfg.borrow_mut();
                 let (layout, tiles) = (cfg.layout, walls::resize(&cfg.live, cfg.layout));
-                cfg.walls.push(Wall { name: name.clone(), layout, tiles });
+                cfg.walls.push(Wall {
+                    name: name.clone(),
+                    layout,
+                    tiles,
+                });
                 cfg.active_wall = Some(name);
             }
             v.app.save_config();
@@ -559,24 +686,35 @@ impl LiveView {
     }
 
     fn rename_wall(self: &Rc<Self>) {
-        let Some(old) = self.active_name() else { return };
+        let Some(old) = self.active_name() else {
+            return;
+        };
         let w = Rc::downgrade(self);
-        walls::ask_name(&self.app, "Rename wall", "Rename", &old.clone(), Some(old.clone()), move |name| {
-            let Some(v) = w.upgrade() else { return };
-            {
-                let mut cfg = v.app.cfg.borrow_mut();
-                if let Some(wall) = cfg.walls.iter_mut().find(|w| w.name == old) {
-                    wall.name = name.clone();
+        walls::ask_name(
+            &self.app,
+            "Rename wall",
+            "Rename",
+            &old.clone(),
+            Some(old.clone()),
+            move |name| {
+                let Some(v) = w.upgrade() else { return };
+                {
+                    let mut cfg = v.app.cfg.borrow_mut();
+                    if let Some(wall) = cfg.walls.iter_mut().find(|w| w.name == old) {
+                        wall.name = name.clone();
+                    }
+                    cfg.active_wall = Some(name);
                 }
-                cfg.active_wall = Some(name);
-            }
-            v.app.save_config();
-            v.sync_bar();
-        });
+                v.app.save_config();
+                v.sync_bar();
+            },
+        );
     }
 
     fn delete_wall(self: &Rc<Self>) {
-        let Some(name) = self.active_name() else { return };
+        let Some(name) = self.active_name() else {
+            return;
+        };
         let w = Rc::downgrade(self);
         walls::confirm_delete(&self.app, &name.clone(), move || {
             let Some(v) = w.upgrade() else { return };
@@ -617,7 +755,9 @@ impl LiveView {
         let secs = self.app.cfg.borrow().tour_secs.max(1);
         let w = Rc::downgrade(self);
         let id = glib::timeout_add_seconds_local(secs, move || {
-            let Some(v) = w.upgrade() else { return glib::ControlFlow::Break };
+            let Some(v) = w.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             v.next_wall();
             glib::ControlFlow::Continue
         });
@@ -628,7 +768,12 @@ impl LiveView {
         let next = {
             let cfg = self.app.cfg.borrow();
             let n = cfg.walls.len();
-            (n >= 2).then(|| cfg.active_wall.as_ref().and_then(|a| cfg.walls.iter().position(|w| &w.name == a)).map_or(0, |i| (i + 1) % n))
+            (n >= 2).then(|| {
+                cfg.active_wall
+                    .as_ref()
+                    .and_then(|a| cfg.walls.iter().position(|w| &w.name == a))
+                    .map_or(0, |i| (i + 1) % n)
+            })
         };
         match next {
             Some(i) => self.load_wall(i),
@@ -646,7 +791,10 @@ impl LiveView {
 
     fn update_tour_tip(&self) {
         let secs = self.app.cfg.borrow().tour_secs;
-        self.tour_button.set_tooltip_text(Some(&format!("Cycle through saved walls, {}", tour_label(secs).to_lowercase())));
+        self.tour_button.set_tooltip_text(Some(&format!(
+            "Cycle through saved walls, {}",
+            tour_label(secs).to_lowercase()
+        )));
     }
 
     fn active_name(&self) -> Option<String> {
@@ -667,24 +815,64 @@ impl LiveView {
         let active = walls::active(&cfg).map(|w| w.name.clone());
         let dirty = walls::is_dirty(&cfg);
         let (markup, tip) = match &active {
-            Some(name) if dirty => (format!("{} •", glib::markup_escape_text(name)), format!("Saved walls · “{name}” has unsaved changes")),
-            Some(name) => (glib::markup_escape_text(name).to_string(), "Saved walls (Ctrl+Alt+1…9)".to_string()),
-            None => ("<i>Unsaved layout</i>".to_string(), "Saved walls (Ctrl+Alt+1…9)".to_string()),
+            Some(name) if dirty => (
+                format!("{} •", glib::markup_escape_text(name)),
+                format!("Saved walls · “{name}” has unsaved changes"),
+            ),
+            Some(name) => (
+                glib::markup_escape_text(name).to_string(),
+                "Saved walls (Ctrl+Alt+1…9)".to_string(),
+            ),
+            None => (
+                "<i>Unsaved layout</i>".to_string(),
+                "Saved walls (Ctrl+Alt+1…9)".to_string(),
+            ),
         };
         self.wall_label.set_markup(&markup);
         self.wall_button.set_tooltip_text(Some(&tip));
 
         self.wall_list.remove_all();
         for (i, w) in cfg.walls.iter().enumerate() {
-            let row = gtk::Box::builder().spacing(8).margin_top(2).margin_bottom(2).build();
+            let row = gtk::Box::builder()
+                .spacing(8)
+                .margin_top(2)
+                .margin_bottom(2)
+                .build();
             let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_opacity(if active.as_deref() == Some(w.name.as_str()) { 1.0 } else { 0.0 });
+            check.set_opacity(if active.as_deref() == Some(w.name.as_str()) {
+                1.0
+            } else {
+                0.0
+            });
             row.append(&check);
-            row.append(&gtk::Label::builder().label(&w.name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
-            let size = LAYOUTS.iter().position(|&l| l == walls::snap_layout(w.layout)).map(|p| LAYOUT_LABELS[p].0).unwrap_or("");
-            row.append(&gtk::Label::builder().label(size).css_classes(["dim-label", "caption"]).build());
+            row.append(
+                &gtk::Label::builder()
+                    .label(&w.name)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
+            let size = LAYOUTS
+                .iter()
+                .position(|&l| l == walls::snap_layout(w.layout))
+                .map(|p| LAYOUT_LABELS[p].0)
+                .unwrap_or("");
+            row.append(
+                &gtk::Label::builder()
+                    .label(size)
+                    .css_classes(["dim-label", "caption"])
+                    .build(),
+            );
             if i < 9 {
-                row.append(&gtk::Label::builder().label(format!("Ctrl+Alt+{}", i + 1)).width_chars(10).xalign(1.0).css_classes(["dim-label", "caption"]).build());
+                row.append(
+                    &gtk::Label::builder()
+                        .label(format!("Ctrl+Alt+{}", i + 1))
+                        .width_chars(10)
+                        .xalign(1.0)
+                        .css_classes(["dim-label", "caption"])
+                        .build(),
+                );
             }
             self.wall_list.append(&row);
         }
@@ -697,7 +885,12 @@ impl LiveView {
     }
 
     fn enable(&self, action: &str, on: bool) {
-        if let Some(a) = self.app.window.lookup_action(action).and_then(|a| a.downcast::<gio::SimpleAction>().ok()) {
+        if let Some(a) = self
+            .app
+            .window
+            .lookup_action(action)
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
             a.set_enabled(on);
         }
     }
@@ -741,7 +934,11 @@ impl LiveView {
 }
 
 fn tour_label(secs: u32) -> String {
-    if secs.is_multiple_of(60) { format!("Every {} min", secs / 60) } else { format!("Every {secs} s") }
+    if secs.is_multiple_of(60) {
+        format!("Every {} min", secs / 60)
+    } else {
+        format!("Every {secs} s")
+    }
 }
 
 #[cfg(test)]

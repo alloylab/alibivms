@@ -5,17 +5,26 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [0.1.7] - 2026-12-26
+
 ### Fixed
 - Exported camera clips include channel numbers. Concurrent downloads preserve existing files, even when their names match.
 - Closing the app during a download offers to keep it running or cancel it. On startup, the app cleans up partial files left by interrupted exports.
 - Motion searches retry each camera independently. Switching cameras ignores late playback results.
 - PTZ controls release their background workers when removed. Malformed RTSP messages have size limits.
-- Shutdown waits for buffered audit writes to finish.
+- Shutdown waits for buffered audit writes to finish, then stops live and playback streams.
+- Returning to Playback resumes at the last play head.
+- A site that cannot start stays in the list as offline. Time-zone changes refresh the sidebar.
+- Importing settings shows when a saved NVR address will change.
 
 ### Changed
 - Profiles with credentials are encrypted on upgrade. Use settings export to migrate to another machine or an older version.
 - Cameras appear before optional recorder metadata loads. Each site starts up to four streams concurrently.
 - Enlarging a tile suspends the other feeds. Large grids try SD after repeated HD failures, and a failing hardware decoder can switch to software.
+- Live view, thumbnails and clip download reach the NVR only through the local proxy. Direct sites keep the stream on the configured NVR host.
+- Clip download gives ffmpeg a local SDP file, so the proxy token is not on the command line.
+- Test connection tries HTTPS first when the address is plain HTTP.
+- The local RTSP proxy requires Digest and ignores a first connection that does not carry its token.
 
 ### Added
 - Settings are backed up nightly or on launch if today’s snapshot is missing. The app keeps seven local calendar days.
@@ -111,6 +120,8 @@ First public release.
 - Packages for Linux (Flatpak, AppImage), Windows (installer) and macOS (DMG), for x86_64 and ARM64.
 - Licensed under the Elastic License 2.0.
 
+[0.1.7]: https://github.com/alloylab/alibivms/compare/v0.1.6...v0.1.7
+[0.1.6]: https://github.com/alloylab/alibivms/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/alloylab/alibivms/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/alloylab/alibivms/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/alloylab/alibivms/compare/v0.1.2...v0.1.3

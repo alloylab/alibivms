@@ -20,7 +20,11 @@ mod imp {
 
     impl Default for ZoomView {
         fn default() -> Self {
-            Self { picture: OnceCell::new(), zoom: Cell::new(1.0), offset: Cell::new((0.0, 0.0)) }
+            Self {
+                picture: OnceCell::new(),
+                zoom: Cell::new(1.0),
+                offset: Cell::new((0.0, 0.0)),
+            }
         }
     }
 
@@ -38,7 +42,11 @@ mod imp {
     impl ObjectImpl for ZoomView {
         fn constructed(&self) {
             self.parent_constructed();
-            let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).hexpand(true).vexpand(true).build();
+            let picture = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Contain)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
             picture.set_parent(&*self.obj());
             let _ = self.picture.set(picture);
         }
@@ -54,13 +62,20 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let z = self.zoom.get();
-            let Some(picture) = self.picture.get() else { return };
+            let Some(picture) = self.picture.get() else {
+                return;
+            };
             if z <= 1.0 {
                 obj.snapshot_child(picture, snapshot);
                 return;
             }
             let (x, y) = obj.origin();
-            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32));
+            snapshot.push_clip(&graphene::Rect::new(
+                0.0,
+                0.0,
+                obj.width() as f32,
+                obj.height() as f32,
+            ));
             snapshot.scale(z as f32, z as f32);
             snapshot.translate(&graphene::Point::new(-x as f32, -y as f32));
             obj.snapshot_child(picture, snapshot);
@@ -75,14 +90,21 @@ glib::wrapper! {
 
 impl Default for ZoomView {
     fn default() -> Self {
-        glib::Object::builder().property("hexpand", true).property("vexpand", true).build()
+        glib::Object::builder()
+            .property("hexpand", true)
+            .property("vexpand", true)
+            .build()
     }
 }
 
 /// Start of the visible window on one axis: inside the video when it is larger than the window,
 /// centred on it otherwise. `o` is the wanted start as a fraction of the video's length.
 fn axis(start: f64, len: f64, window: f64, o: f64) -> f64 {
-    if len >= window { start + (o * len).clamp(0.0, len - window) } else { start + (len - window) / 2.0 }
+    if len >= window {
+        start + (o * len).clamp(0.0, len - window)
+    } else {
+        start + (len - window) / 2.0
+    }
 }
 
 impl ZoomView {
@@ -97,7 +119,11 @@ impl ZoomView {
     /// Where the video is drawn at 1×: (x, y, width, height), letterboxing excluded.
     fn content(&self) -> (f64, f64, f64, f64) {
         let (w, h) = (self.width().max(1) as f64, self.height().max(1) as f64);
-        let ratio = self.picture().paintable().map(|p| p.intrinsic_aspect_ratio()).unwrap_or(0.0);
+        let ratio = self
+            .picture()
+            .paintable()
+            .map(|p| p.intrinsic_aspect_ratio())
+            .unwrap_or(0.0);
         if ratio <= 0.0 {
             (0.0, 0.0, w, h)
         } else if w / h > ratio {
@@ -112,7 +138,10 @@ impl ZoomView {
         let z = self.zoom();
         let (cx, cy, cw, ch) = self.content();
         let (ox, oy) = self.imp().offset.get();
-        (axis(cx, cw, self.width() as f64 / z, ox), axis(cy, ch, self.height() as f64 / z, oy))
+        (
+            axis(cx, cw, self.width() as f64 / z, ox),
+            axis(cy, ch, self.height() as f64 / z, oy),
+        )
     }
 
     /// Zooms to `z` (clamped to 1–8×) keeping the picture point under (`x`, `y`) in place.

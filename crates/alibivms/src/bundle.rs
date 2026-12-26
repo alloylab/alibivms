@@ -13,14 +13,19 @@ pub fn setup() {
         return;
     }
     let Some(root) = root() else { return };
-    let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("alibivms");
+    let cache = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("alibivms");
     let _ = std::fs::create_dir_all(&cache);
     let share = root.join("share");
 
     let mut vars: Vec<(&str, PathBuf)> = vec![
         ("GST_PLUGIN_SYSTEM_PATH_1_0", root.join("lib/gstreamer-1.0")),
         ("GST_PLUGIN_PATH_1_0", root.join("lib/gstreamer-1.0")),
-        ("GST_REGISTRY_1_0", cache.join(format!("gst-registry-{}.bin", std::env::consts::ARCH))),
+        (
+            "GST_REGISTRY_1_0",
+            cache.join(format!("gst-registry-{}.bin", std::env::consts::ARCH)),
+        ),
         ("GIO_MODULE_DIR", root.join("lib/gio/modules")),
         ("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas")),
         ("XDG_DATA_DIRS", share.clone()),
@@ -46,7 +51,11 @@ pub fn setup() {
 fn root() -> Option<PathBuf> {
     let exe = without_verbatim_prefix(std::env::current_exe().ok()?.canonicalize().ok()?);
     let dir = exe.parent()?;
-    let root = if cfg!(target_os = "macos") { dir.parent()?.join("Resources") } else { dir.parent()?.to_path_buf() };
+    let root = if cfg!(target_os = "macos") {
+        dir.parent()?.join("Resources")
+    } else {
+        dir.parent()?.to_path_buf()
+    };
     root.join("lib/gstreamer-1.0").is_dir().then_some(root)
 }
 
@@ -59,7 +68,10 @@ fn without_verbatim_prefix(p: PathBuf) -> PathBuf {
         return PathBuf::from(format!(r"\\{rest}"));
     }
     match s.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && rest.as_bytes().get(1) == Some(&b':') => {
+        Some(rest)
+            if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && rest.as_bytes().get(1) == Some(&b':') =>
+        {
             PathBuf::from(rest)
         }
         _ => p,
@@ -93,10 +105,23 @@ mod tests {
 
     #[test]
     fn strips_verbatim_prefix() {
-        let strip = |s: &str| without_verbatim_prefix(PathBuf::from(s)).to_string_lossy().into_owned();
-        assert_eq!(strip(r"\\?\C:\Program Files\Alibi VMS\bin\alibivms.exe"), r"C:\Program Files\Alibi VMS\bin\alibivms.exe");
-        assert_eq!(strip(r"\\?\UNC\server\share\bin\alibivms.exe"), r"\\server\share\bin\alibivms.exe");
+        let strip = |s: &str| {
+            without_verbatim_prefix(PathBuf::from(s))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(
+            strip(r"\\?\C:\Program Files\Alibi VMS\bin\alibivms.exe"),
+            r"C:\Program Files\Alibi VMS\bin\alibivms.exe"
+        );
+        assert_eq!(
+            strip(r"\\?\UNC\server\share\bin\alibivms.exe"),
+            r"\\server\share\bin\alibivms.exe"
+        );
         assert_eq!(strip(r"\\?\Volume{abc}\bin"), r"\\?\Volume{abc}\bin");
-        assert_eq!(strip("/Applications/Alibi VMS.app/Contents/MacOS/alibivms"), "/Applications/Alibi VMS.app/Contents/MacOS/alibivms");
+        assert_eq!(
+            strip("/Applications/Alibi VMS.app/Contents/MacOS/alibivms"),
+            "/Applications/Alibi VMS.app/Contents/MacOS/alibivms"
+        );
     }
 }

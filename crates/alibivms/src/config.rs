@@ -120,7 +120,9 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let videos = dirs::video_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
+        let videos = dirs::video_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| ".".into());
         Self {
             version: CONFIG_VERSION,
             sites: Vec::new(),
@@ -143,11 +145,15 @@ impl Default for Config {
 }
 
 pub fn config_dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| ".".into()).join("alibivms")
+    dirs::config_dir()
+        .unwrap_or_else(|| ".".into())
+        .join("alibivms")
 }
 
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| ".".into()).join("alibivms")
+    dirs::data_dir()
+        .unwrap_or_else(|| ".".into())
+        .join("alibivms")
 }
 
 impl Config {
@@ -164,23 +170,27 @@ impl Config {
             Ok(bytes) => {
                 if let Some(plain) = crate::vault::unlock(&bytes)? {
                     let cfg: Self = serde_json::from_slice(&plain)?;
-                    anyhow::ensure!(cfg.version <= CONFIG_VERSION, "protected settings are from a newer version");
+                    anyhow::ensure!(
+                        cfg.version <= CONFIG_VERSION,
+                        "protected settings are from a newer version"
+                    );
                     return Ok((cfg, None));
                 }
-                anyhow::ensure!(std::str::from_utf8(&bytes).is_ok() && !bytes.starts_with(b"AlibiVMS-"), "unrecognized settings, original preserved");
+                anyhow::ensure!(
+                    std::str::from_utf8(&bytes).is_ok() && !bytes.starts_with(b"AlibiVMS-"),
+                    "unrecognized settings, original preserved"
+                );
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Self::default(), None)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Self::default(), None));
+            }
             Err(e) => return Err(e.into()),
         }
         let (cfg, warning) = Self::load_from(&path);
-        if warning.is_none() && cfg.has_credentials() {
+        if warning.is_none() {
             cfg.save().context("protecting existing settings")?;
         }
         Ok((cfg, warning))
-    }
-
-    fn has_credentials(&self) -> bool {
-        self.sites.iter().any(|s| !s.password.is_empty()) || self.cloud_accounts.iter().any(|a| !a.password_hash.is_empty())
     }
 
     fn load_from(path: &Path) -> (Self, Option<LoadWarning>) {
@@ -190,9 +200,16 @@ impl Config {
         };
         let backup = |tag: &str| {
             let to = path.with_file_name(format!("config.json.{tag}-{}", crate::sites::now()));
-            let r = if tag == "broken" { std::fs::rename(path, &to) } else { std::fs::copy(path, &to).map(|_| ()) };
+            let r = if tag == "broken" {
+                std::fs::rename(path, &to)
+            } else {
+                std::fs::copy(path, &to).map(|_| ())
+            };
             match r {
-                Ok(()) => Some(to),
+                Ok(()) => {
+                    restrict_file(&to);
+                    Some(to)
+                }
                 Err(e) => {
                     tracing::error!(error = %e, to = %to.display(), "could not back up the config");
                     None
@@ -202,14 +219,23 @@ impl Config {
         match serde_json::from_str::<Self>(&text) {
             Ok(mut c) if c.version > CONFIG_VERSION => {
                 tracing::warn!(version = c.version, "config written by a newer version");
-                let w = LoadWarning { backup: backup("newer"), newer: Some(c.version) };
+                let w = LoadWarning {
+                    backup: backup("newer"),
+                    newer: Some(c.version),
+                };
                 c.version = CONFIG_VERSION;
                 (c, Some(w))
             }
             Ok(c) => (c, None),
             Err(e) => {
                 tracing::error!(error = %e, "config unreadable, starting empty");
-                (Self::default(), Some(LoadWarning { backup: backup("broken"), newer: None }))
+                (
+                    Self::default(),
+                    Some(LoadWarning {
+                        backup: backup("broken"),
+                        newer: None,
+                    }),
+                )
             }
         }
     }
@@ -217,12 +243,19 @@ impl Config {
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path();
         std::fs::create_dir_all(path.parent().unwrap())?;
-        write_private(&path, &crate::vault::protect(serde_json::to_vec_pretty(self)?, self.has_credentials())?)
+        write_private(
+            &path,
+            &crate::vault::protect(serde_json::to_vec_pretty(self)?)?,
+        )
     }
 
     /// The user's local name for a camera, if they gave it one.
     pub fn camera_name(&self, site: &str, channel: u32) -> Option<&str> {
-        self.camera_names.get(site)?.get(&channel).map(String::as_str).filter(|n| !n.trim().is_empty())
+        self.camera_names
+            .get(site)?
+            .get(&channel)
+            .map(String::as_str)
+            .filter(|n| !n.trim().is_empty())
     }
 
     pub fn site(&self, id: &str) -> Option<&SiteConfig> {
@@ -233,7 +266,10 @@ impl Config {
     pub fn set_camera_name(&mut self, site: &str, channel: u32, name: Option<&str>) {
         match name.map(str::trim).filter(|n| !n.is_empty()) {
             Some(n) => {
-                self.camera_names.entry(site.to_string()).or_default().insert(channel, n.to_string());
+                self.camera_names
+                    .entry(site.to_string())
+                    .or_default()
+                    .insert(channel, n.to_string());
             }
             None => {
                 if let Some(m) = self.camera_names.get_mut(site) {
@@ -257,25 +293,42 @@ impl Config {
         let mut c = self.clone();
         if !include_passwords {
             c.sites.iter_mut().for_each(|s| s.password.clear());
-            c.cloud_accounts.iter_mut().for_each(|a| a.password_hash.clear());
+            c.cloud_accounts
+                .iter_mut()
+                .for_each(|a| a.password_hash.clear());
         }
         let bytes = serde_json::to_vec_pretty(&c)?;
-        if include_passwords {
-            write_private(path, &bytes)
-        } else {
-            std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))
-        }
+        write_private(path, &bytes)
     }
 
     /// Reads a backup written by [`Config::export_to`].
     pub fn import_from(path: &Path) -> anyhow::Result<Self> {
-        let t = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let t =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let v: serde_json::Value = serde_json::from_str(&t).context("not a JSON file")?;
         // Every field has a default, so insist on at least one of ours to catch other JSON files.
-        if !v.is_object() || !["sites", "walls", "camera_names"].iter().any(|k| v.get(k).is_some()) {
+        if !v.is_object()
+            || !["sites", "walls", "camera_names"]
+                .iter()
+                .any(|k| v.get(k).is_some())
+        {
             anyhow::bail!("not an Alibi VMS settings file");
         }
-        serde_json::from_value(v).context("not an Alibi VMS settings file")
+        let mut cfg: Self = serde_json::from_value(v).context("not an Alibi VMS settings file")?;
+        for site in &mut cfg.sites {
+            if site.cloud.is_none() && !site.nvr_url.is_empty() {
+                site.nvr_url = normalize_url(&site.nvr_url);
+                let scheme_ok = url::Url::parse(&site.nvr_url)
+                    .ok()
+                    .is_some_and(|u| matches!(u.scheme(), "http" | "https"));
+                anyhow::ensure!(
+                    scheme_ok,
+                    "site {} has an address that is not http or https",
+                    site.name
+                );
+            }
+        }
+        Ok(cfg)
     }
 
     /// Applies an imported configuration. Merge adds sites and walls that are new (by id and
@@ -304,8 +357,16 @@ impl Config {
                 }
                 sites.push(s);
             }
-            sum.sites_removed = self.sites.iter().filter(|s| !sites.iter().any(|n| n.id == s.id)).count();
-            sum.walls_added = other.walls.iter().filter(|w| !self.walls.iter().any(|e| e.name == w.name)).count();
+            sum.sites_removed = self
+                .sites
+                .iter()
+                .filter(|s| !sites.iter().any(|n| n.id == s.id))
+                .count();
+            sum.walls_added = other
+                .walls
+                .iter()
+                .filter(|w| !self.walls.iter().any(|e| e.name == w.name))
+                .count();
             sum.names_added = other.camera_name_count();
             let old = std::mem::take(&mut self.cloud_accounts);
             self.merge_accounts(std::mem::take(&mut other.cloud_accounts));
@@ -317,8 +378,17 @@ impl Config {
                 }
             }
             other.cloud_accounts = std::mem::take(&mut self.cloud_accounts);
-            *self = Config { sites, download_dir: std::mem::take(&mut self.download_dir), version: CONFIG_VERSION, ..other };
-            sum.accounts_missing = self.sites.iter().filter(|s| self.account_missing(s)).count();
+            *self = Config {
+                sites,
+                download_dir: std::mem::take(&mut self.download_dir),
+                version: CONFIG_VERSION,
+                ..other
+            };
+            sum.accounts_missing = self
+                .sites
+                .iter()
+                .filter(|s| self.account_missing(s))
+                .count();
             return sum;
         }
         let mut imported = Vec::new();
@@ -342,7 +412,11 @@ impl Config {
             imported.push(s.id);
         }
         self.merge_accounts(other.cloud_accounts);
-        sum.accounts_missing = self.sites.iter().filter(|s| imported.contains(&s.id) && self.account_missing(s)).count();
+        sum.accounts_missing = self
+            .sites
+            .iter()
+            .filter(|s| imported.contains(&s.id) && self.account_missing(s))
+            .count();
         for w in other.walls {
             if !self.walls.iter().any(|e| e.name == w.name) {
                 self.walls.push(w);
@@ -364,7 +438,11 @@ impl Config {
     /// incoming one is empty.
     fn merge_accounts(&mut self, accounts: Vec<CloudAccount>) {
         for mut a in accounts {
-            match self.cloud_accounts.iter_mut().find(|e| e.login_name == a.login_name) {
+            match self
+                .cloud_accounts
+                .iter_mut()
+                .find(|e| e.login_name == a.login_name)
+            {
                 Some(e) => {
                     if a.password_hash.is_empty() {
                         a.password_hash = std::mem::take(&mut e.password_hash);
@@ -377,19 +455,37 @@ impl Config {
     }
 
     pub fn cloud_account(&self, login_name: &str) -> Option<&CloudAccount> {
-        self.cloud_accounts.iter().find(|a| a.login_name == login_name)
+        self.cloud_accounts
+            .iter()
+            .find(|a| a.login_name == login_name)
     }
 
     /// A cloud site whose Star4Live account is not saved, or saved without a credential.
     fn account_missing(&self, s: &SiteConfig) -> bool {
-        s.cloud.as_ref().is_some_and(|l| !self.cloud_account(&l.account).is_some_and(|a| !a.password_hash.is_empty()))
+        s.cloud.as_ref().is_some_and(|l| {
+            !self
+                .cloud_account(&l.account)
+                .is_some_and(|a| !a.password_hash.is_empty())
+        })
     }
 
     /// A stable id for a new site, derived from its name.
     pub fn new_site_id(&self, name: &str) -> String {
-        let s: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let base = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
-        let base = if base.is_empty() { "site".to_string() } else { base.chars().take(24).collect() };
+        let s: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let base = s
+            .split('-')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if base.is_empty() {
+            "site".to_string()
+        } else {
+            base.chars().take(24).collect()
+        };
         let mut id = base.clone();
         let mut n = 2;
         while self.site(&id).is_some() {
@@ -403,7 +499,11 @@ impl Config {
     /// names, PTZ overrides and motion alerts.
     pub fn remove_site(&mut self, id: &str) {
         self.sites.retain(|s| s.id != id);
-        for t in self.live.iter_mut().chain(self.walls.iter_mut().flat_map(|w| w.tiles.iter_mut())) {
+        for t in self
+            .live
+            .iter_mut()
+            .chain(self.walls.iter_mut().flat_map(|w| w.tiles.iter_mut()))
+        {
             if t.as_ref().is_some_and(|c| c.site == id) {
                 *t = None;
             }
@@ -443,7 +543,9 @@ impl LoadWarning {
     /// One line for a toast.
     pub fn message(&self) -> String {
         let what = match self.newer {
-            Some(v) => format!("Settings were saved by a newer Alibi VMS (format {v}); some may be lost"),
+            Some(v) => {
+                format!("Settings were saved by a newer Alibi VMS (format {v}); some may be lost")
+            }
             None => "Settings could not be read; starting with none".to_string(),
         };
         match &self.backup {
@@ -457,9 +559,13 @@ impl LoadWarning {
 /// login belongs in its own fields, not in the address.
 pub fn normalize_url(u: &str) -> String {
     let u = u.trim().trim_end_matches('/');
-    let u = if u.contains("://") { u.to_string() } else { format!("http://{u}") };
+    let u = if u.contains("://") {
+        u.to_string()
+    } else {
+        format!("http://{u}")
+    };
     match url::Url::parse(&u) {
-        Ok(mut p) if p.has_host() => {
+        Ok(mut p) if p.has_host() && matches!(p.scheme(), "http" | "https") => {
             let _ = p.set_username("");
             let _ = p.set_password(None);
             p.to_string().trim_end_matches('/').to_string()
@@ -472,8 +578,16 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     write_private_with(path, bytes, |tmp, dest| std::fs::rename(tmp, dest))
 }
 
-pub(crate) fn write_private_with(path: &Path, bytes: &[u8], publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> anyhow::Result<()> {
+pub(crate) fn write_private_with(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<()> {
     use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        restrict_dir(dir);
+    }
     let tmp = path.with_file_name(format!(".alibivms-{}.tmp", uuid::Uuid::new_v4()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -482,13 +596,60 @@ pub(crate) fn write_private_with(path: &Path, bytes: &[u8], publish: impl FnOnce
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    let mut f = opts
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
     let result = (move || -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()
-    })().and_then(|_| publish(&tmp, path));
-    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
-    Ok(result?)
+    })()
+    .and_then(|_| publish(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result?;
+    restrict_file(path);
+    Ok(())
+}
+
+/// Owner-only directory on Unix. Windows relies on the user profile ACL, tightened below.
+pub(crate) fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(windows)]
+    restrict_windows(path);
+}
+
+/// Owner-only file on Unix.
+pub(crate) fn restrict_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(windows)]
+    restrict_windows(path);
+}
+
+#[cfg(windows)]
+fn restrict_windows(path: &Path) {
+    // Best effort: drop inherited ACEs so only the current user keeps access.
+    let _ = std::process::Command::new("icacls")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            &format!(
+                "{}:(F)",
+                std::env::var("USERNAME").unwrap_or_else(|_| "%USERNAME%".into())
+            ),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 #[cfg(test)]
@@ -499,26 +660,52 @@ mod tests {
     fn ids_and_urls() {
         let mut c = Config::default();
         assert_eq!(c.new_site_id("Stella HQ – Dock #2"), "stella-hq-dock-2");
-        c.sites.push(SiteConfig { id: "hq".into(), name: "HQ".into(), ..Default::default() });
+        c.sites.push(SiteConfig {
+            id: "hq".into(),
+            name: "HQ".into(),
+            ..Default::default()
+        });
         assert_eq!(c.new_site_id("HQ"), "hq-2");
         assert_eq!(normalize_url("10.9.0.2"), "http://10.9.0.2");
         assert_eq!(normalize_url("10.9.0.2:8080"), "http://10.9.0.2:8080");
         assert_eq!(normalize_url("https://nvr/ "), "https://nvr");
-        assert_eq!(normalize_url("http://admin:pw@10.9.0.2/"), "http://10.9.0.2");
-        assert_eq!(normalize_url("admin:pw@nvr.local:81"), "http://nvr.local:81");
+        assert_eq!(
+            normalize_url("http://admin:pw@10.9.0.2/"),
+            "http://10.9.0.2"
+        );
+        assert_eq!(
+            normalize_url("admin:pw@nvr.local:81"),
+            "http://nvr.local:81"
+        );
         assert_eq!(normalize_url("http://nvr/lapi"), "http://nvr/lapi");
     }
 
     fn site(id: &str, password: &str) -> SiteConfig {
-        SiteConfig { id: id.into(), name: id.to_uppercase(), nvr_url: format!("http://{id}"), username: "admin".into(), password: password.into(), cloud: None, group: String::new() }
+        SiteConfig {
+            id: id.into(),
+            name: id.to_uppercase(),
+            nvr_url: format!("http://{id}"),
+            username: "admin".into(),
+            password: password.into(),
+            cloud: None,
+            group: String::new(),
+        }
     }
 
     fn wall(name: &str) -> Wall {
-        Wall { name: name.into(), layout: 4, tiles: vec![None; 4] }
+        Wall {
+            name: name.into(),
+            layout: 4,
+            tiles: vec![None; 4],
+        }
     }
 
     fn base() -> Config {
-        let mut c = Config { download_dir: "/clips".into(), download_scale: 4, ..Config::default() };
+        let mut c = Config {
+            download_dir: "/clips".into(),
+            download_scale: 4,
+            ..Config::default()
+        };
         c.sites = vec![site("hq", "secret"), site("dock", "pw2")];
         c.walls = vec![wall("Lobby")];
         c.set_camera_name("hq", 1, Some("Front door"));
@@ -527,7 +714,11 @@ mod tests {
     }
 
     fn imported() -> Config {
-        let mut c = Config { download_dir: "/elsewhere".into(), download_scale: 2, ..Config::default() };
+        let mut c = Config {
+            download_dir: "/elsewhere".into(),
+            download_scale: 2,
+            ..Config::default()
+        };
         let mut hq = site("hq", "");
         hq.name = "Head office".into();
         c.sites = vec![hq, site("depot", ""), site("shop", "pw3")];
@@ -551,14 +742,28 @@ mod tests {
     fn merge_import() {
         let mut c = base();
         let sum = c.merge_from(imported(), false);
-        assert_eq!(sum, ImportSummary { sites_added: 2, sites_updated: 1, sites_removed: 0, walls_added: 1, names_added: 2, without_password: 1, accounts_missing: 0 });
+        assert_eq!(
+            sum,
+            ImportSummary {
+                sites_added: 2,
+                sites_updated: 1,
+                sites_removed: 0,
+                walls_added: 1,
+                names_added: 2,
+                without_password: 1,
+                accounts_missing: 0
+            }
+        );
         let ids: Vec<_> = c.sites.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["hq", "dock", "depot", "shop"]);
         // Existing site updated, its password kept because the import had none.
         assert_eq!(c.site("hq").unwrap().name, "Head office");
         assert_eq!(c.site("hq").unwrap().password, "secret");
         assert_eq!(c.site("depot").unwrap().password, "");
-        assert_eq!(c.walls.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Lobby", "Gates"]);
+        assert_eq!(
+            c.walls.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),
+            ["Lobby", "Gates"]
+        );
         assert_eq!(c.camera_name("hq", 1), Some("Entrance"));
         assert_eq!(c.camera_name("hq", 2), Some("Yard"));
         assert_eq!(c.camera_name("depot", 3), Some("Bay 3"));
@@ -572,7 +777,18 @@ mod tests {
         let mut c = base();
         let sum = c.merge_from(imported(), true);
         // "Lobby" was already there: only "Gates" is new.
-        assert_eq!(sum, ImportSummary { sites_added: 2, sites_updated: 1, sites_removed: 1, walls_added: 1, names_added: 2, without_password: 1, accounts_missing: 0 });
+        assert_eq!(
+            sum,
+            ImportSummary {
+                sites_added: 2,
+                sites_updated: 1,
+                sites_removed: 1,
+                walls_added: 1,
+                names_added: 2,
+                without_password: 1,
+                accounts_missing: 0
+            }
+        );
         let ids: Vec<_> = c.sites.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["hq", "depot", "shop"]);
         assert_eq!(c.site("hq").unwrap().password, "secret");
@@ -584,26 +800,51 @@ mod tests {
     }
 
     fn cloud_site(id: &str, account: &str) -> SiteConfig {
-        SiteConfig { id: id.into(), cloud: Some(CloudLink { account: account.into(), serial: "SN1".into() }), ..Default::default() }
+        SiteConfig {
+            id: id.into(),
+            cloud: Some(CloudLink {
+                account: account.into(),
+                serial: "SN1".into(),
+            }),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn import_flags_missing_accounts() {
-        let acc = CloudAccount { login_name: "me".into(), password_hash: "h".into(), hard_id: "x".into() };
-        let other = Config { sites: vec![cloud_site("a", "me"), cloud_site("b", "nobody")], cloud_accounts: vec![acc.clone()], ..Config::default() };
+        let acc = CloudAccount {
+            login_name: "me".into(),
+            password_hash: "h".into(),
+            hard_id: "x".into(),
+        };
+        let other = Config {
+            sites: vec![cloud_site("a", "me"), cloud_site("b", "nobody")],
+            cloud_accounts: vec![acc.clone()],
+            ..Config::default()
+        };
         for replace in [false, true] {
             let mut c = Config::default();
             let sum = c.merge_from(other.clone(), replace);
-            assert_eq!((sum.accounts_missing, sum.without_password), (1, 0), "replace={replace}");
+            assert_eq!(
+                (sum.accounts_missing, sum.without_password),
+                (1, 0),
+                "replace={replace}"
+            );
         }
         // An account saved locally covers an import that left its hash out.
-        let mut c = Config { cloud_accounts: vec![acc], ..Config::default() };
+        let mut c = Config {
+            cloud_accounts: vec![acc],
+            ..Config::default()
+        };
         let mut other = other.clone();
         other.cloud_accounts[0].password_hash.clear();
         assert_eq!(c.merge_from(other, true).accounts_missing, 1);
         assert_eq!(c.cloud_account("me").unwrap().password_hash, "h");
         // A site already present is not counted when the import leaves it alone.
-        let mut c = Config { sites: vec![cloud_site("old", "gone")], ..Config::default() };
+        let mut c = Config {
+            sites: vec![cloud_site("old", "gone")],
+            ..Config::default()
+        };
         assert_eq!(c.merge_from(Config::default(), false).accounts_missing, 0);
     }
 
@@ -612,7 +853,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("alibivms-load-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        let files = |tag: &str| std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(tag)).count();
+        let files = |tag: &str| {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(tag)
+                })
+                .count()
+        };
         // Missing: defaults, nothing to say.
         let (c, w) = Config::load_from(&path);
         assert!(c.sites.is_empty() && w.is_none());
@@ -623,11 +875,21 @@ mod tests {
         let w = w.unwrap();
         assert_eq!(w.newer, None);
         assert!(!path.exists());
-        assert_eq!(std::fs::read_to_string(w.backup.as_ref().unwrap()).unwrap(), "{ not json");
+        assert_eq!(
+            std::fs::read_to_string(w.backup.as_ref().unwrap()).unwrap(),
+            "{ not json"
+        );
         assert!(w.message().contains("could not be read"));
         assert_eq!(files("broken"), 1);
         // Newer schema: copied aside, still loaded, version reset to ours.
-        std::fs::write(&path, format!(r#"{{"version": {}, "sites": [], "future": 1}}"#, CONFIG_VERSION + 5)).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version": {}, "sites": [], "future": 1}}"#,
+                CONFIG_VERSION + 5
+            ),
+        )
+        .unwrap();
         let (c, w) = Config::load_from(&path);
         assert_eq!(c.version, CONFIG_VERSION);
         let w = w.unwrap();
@@ -652,11 +914,21 @@ mod tests {
         assert!(back.sites.iter().all(|s| s.password.is_empty()));
         assert_eq!(back.camera_name_count(), 2);
         c.export_to(&path, true).unwrap();
-        assert_eq!(Config::import_from(&path).unwrap().site("hq").unwrap().password, "secret");
+        assert_eq!(
+            Config::import_from(&path)
+                .unwrap()
+                .site("hq")
+                .unwrap()
+                .password,
+            "secret"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         std::fs::write(&path, "[1, 2]").unwrap();
         assert!(Config::import_from(&path).is_err());

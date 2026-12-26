@@ -12,29 +12,42 @@ struct Key {
 }
 
 fn entry() -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new("io.github.alloylab.alibivms", "settings-v1")?)
+    Ok(keyring::Entry::new(
+        "io.github.alloylab.alibivms",
+        "settings-v1",
+    )?)
 }
 
 fn native(create: bool) -> Result<Key> {
     let entry = entry()?;
     let bytes = match entry.get_secret() {
-        Ok(bytes) => bytes.try_into().map_err(|_| anyhow::anyhow!("unexpected keyring entry length"))?,
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("unexpected keyring entry length"))?,
         Err(keyring::Error::NoEntry) if create => {
             let bytes: [u8; 32] = rand::random();
             entry.set_secret(&bytes)?;
-            ensure!(entry.get_secret()? == bytes, "keyring did not retain the settings key");
+            ensure!(
+                entry.get_secret()? == bytes,
+                "keyring did not retain the settings key"
+            );
             bytes
         }
         Err(e) => return Err(e.into()),
     };
-    Ok(Key { bytes, local: false })
+    Ok(Key {
+        bytes,
+        local: false,
+    })
 }
 
 fn local(create: bool) -> Result<Key> {
     let dir = crate::config::data_dir();
     let path = dir.join("settings.key");
     let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes.try_into().map_err(|_| anyhow::anyhow!("invalid local settings key"))?,
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid local settings key"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
             std::fs::create_dir_all(dir)?;
             let bytes: [u8; 32] = rand::random();
@@ -47,7 +60,27 @@ fn local(create: bool) -> Result<Key> {
 }
 
 pub fn local_key() -> bool {
-    KEY.lock().unwrap().as_ref().is_some_and(|k| k.local)
+    KEY.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|k| k.local)
+}
+
+/// True when there is no usable secret store, as opposed to a store that is present but locked.
+fn keyring_missing(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        let text = e.to_string().to_ascii_lowercase();
+        text.contains("no default store")
+            || text.contains("not found")
+            || text.contains("no storage")
+            || text.contains("platform secure storage")
+    })
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        self.bytes.fill(0);
+    }
 }
 
 impl Key {
@@ -59,7 +92,12 @@ impl Key {
         let nonce: [u8; 12] = rand::random();
         let mut header = MAGIC.to_vec();
         header.push(u8::from(self.local));
-        self.cipher().seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(&header), &mut data)
+        self.cipher()
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&header),
+                &mut data,
+            )
             .map_err(|_| anyhow::anyhow!("could not encrypt settings"))?;
         header.extend(nonce);
         header.extend(data);
@@ -69,34 +107,55 @@ impl Key {
     fn open(&self, data: &[u8]) -> Result<Vec<u8>> {
         let offset = MAGIC.len() + 1;
         ensure!(data.len() >= offset + 12, "incomplete protected settings");
-        let nonce = Nonce::try_assume_unique_for_key(&data[offset..offset+12]).unwrap();
-        let mut body = data[offset+12..].to_vec();
-        let plain = self.cipher().open_in_place(nonce, Aad::from(&data[..offset]), &mut body)
-            .map_err(|_| anyhow::anyhow!("cannot authenticate settings, original file preserved"))?;
+        let nonce = Nonce::try_assume_unique_for_key(&data[offset..offset + 12]).unwrap();
+        let mut body = data[offset + 12..].to_vec();
+        let plain = self
+            .cipher()
+            .open_in_place(nonce, Aad::from(&data[..offset]), &mut body)
+            .map_err(|_| {
+                anyhow::anyhow!("cannot authenticate settings, original file preserved")
+            })?;
         Ok(plain.to_vec())
     }
 }
 
 pub fn unlock(data: &[u8]) -> Result<Option<Vec<u8>>> {
-    if !data.starts_with(MAGIC) { return Ok(None); }
+    if !data.starts_with(MAGIC) {
+        return Ok(None);
+    }
     let key = match data.get(MAGIC.len()) {
         Some(0) => native(false).context("unlock the system keyring to open settings")?,
         Some(1) => local(false).context("cannot read the local settings key")?,
         _ => anyhow::bail!("unknown settings key source"),
     };
     let plain = key.open(data)?;
-    *KEY.lock().unwrap() = Some(key);
+    // A settings file sealed with the fallback key moves to the keyring once that is available.
+    let key = if key.local {
+        match native(true) {
+            Ok(native) => {
+                let _ = std::fs::remove_file(crate::config::data_dir().join("settings.key"));
+                native
+            }
+            Err(_) => key,
+        }
+    } else {
+        key
+    };
+    *KEY.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
     Ok(Some(plain))
 }
 
-pub fn protect(data: Vec<u8>, secrets: bool) -> Result<Vec<u8>> {
-    let mut key = KEY.lock().unwrap();
+pub fn protect(data: Vec<u8>) -> Result<Vec<u8>> {
+    let mut key = KEY.lock().unwrap_or_else(|e| e.into_inner());
     if key.is_none() {
-        if !secrets { return Ok(data); }
-        *key = Some(native(true).or_else(|_| {
-            tracing::warn!("System keyring unavailable, using private local settings key");
-            local(true)
-        })?);
+        *key = Some(match native(true) {
+            Ok(k) => k,
+            Err(e) if keyring_missing(&e) => {
+                tracing::warn!("System keyring unavailable, using private local settings key");
+                local(true)?
+            }
+            Err(e) => return Err(e).context("unlock the system keyring to save settings"),
+        });
     }
     key.as_ref().unwrap().seal(data)
 }
@@ -107,7 +166,10 @@ mod tests {
 
     #[test]
     fn settings_are_authenticated() {
-        let key = Key { local: false, bytes: rand::random() };
+        let key = Key {
+            local: false,
+            bytes: rand::random(),
+        };
         let text = b"private settings";
         let mut data = key.seal(text.to_vec()).unwrap();
         assert!(!data.windows(text.len()).any(|x| x == text));

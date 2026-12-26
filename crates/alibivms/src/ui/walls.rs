@@ -15,7 +15,11 @@ pub const LAYOUTS: [usize; 4] = [1, 4, 9, 16];
 
 /// The nearest offered grid that holds at least `n` tiles (16 at most).
 pub fn snap_layout(n: usize) -> usize {
-    LAYOUTS.iter().copied().find(|&l| l >= n.max(1)).unwrap_or(16)
+    LAYOUTS
+        .iter()
+        .copied()
+        .find(|&l| l >= n.max(1))
+        .unwrap_or(16)
 }
 
 /// Fits a tile list to `n` tiles: assignments that fit are kept, the rest dropped, new ones empty.
@@ -46,7 +50,9 @@ pub fn check_name(name: &str, walls: &[Wall], except: Option<&str>) -> Result<St
     if name.is_empty() {
         return Err("Enter a name".into());
     }
-    let taken = walls.iter().find(|w| Some(w.name.as_str()) != except && w.name.trim().to_lowercase() == name.to_lowercase());
+    let taken = walls.iter().find(|w| {
+        Some(w.name.as_str()) != except && w.name.trim().to_lowercase() == name.to_lowercase()
+    });
     if let Some(w) = taken {
         return Err(format!("There is already a wall called “{}”", w.name));
     }
@@ -55,13 +61,30 @@ pub fn check_name(name: &str, walls: &[Wall], except: Option<&str>) -> Result<St
 
 /// Asks for a wall name. `except` is the wall being renamed (its own name stays allowed).
 /// `done` gets the trimmed, unique name.
-pub fn ask_name(app: &Rc<App>, heading: &str, confirm: &str, initial: &str, except: Option<String>, done: impl Fn(String) + 'static) {
-    let entry = gtk::Entry::builder().text(initial).placeholder_text("e.g. Loading docks").build();
-    let error = gtk::Label::builder().xalign(0.0).css_classes(["caption", "error"]).visible(false).build();
+pub fn ask_name(
+    app: &Rc<App>,
+    heading: &str,
+    confirm: &str,
+    initial: &str,
+    except: Option<String>,
+    done: impl Fn(String) + 'static,
+) {
+    let entry = gtk::Entry::builder()
+        .text(initial)
+        .placeholder_text("e.g. Loading docks")
+        .build();
+    let error = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption", "error"])
+        .visible(false)
+        .build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     body.append(&entry);
     body.append(&error);
-    let d = adw::AlertDialog::new(Some(heading), Some("A wall keeps the grid size and what each tile shows, from any site."));
+    let d = adw::AlertDialog::new(
+        Some(heading),
+        Some("A wall keeps the grid size and what each tile shows, from any site."),
+    );
     d.set_extra_child(Some(&body));
     d.add_response("cancel", "Cancel");
     d.add_response("ok", confirm);
@@ -73,9 +96,18 @@ pub fn ask_name(app: &Rc<App>, heading: &str, confirm: &str, initial: &str, exce
     // until something was typed. The dialog and entry own this closure through their signals,
     // so it must hold them weakly or the dialog never goes away.
     let check = {
-        let (app, d, entry, error) = (app.clone(), d.downgrade(), entry.downgrade(), error.downgrade());
+        let (app, d, entry, error) = (
+            app.clone(),
+            d.downgrade(),
+            entry.downgrade(),
+            error.downgrade(),
+        );
         move |show: bool| -> Option<String> {
-            let (Some(d), Some(entry), Some(error)) = (d.upgrade(), entry.upgrade(), error.upgrade()) else { return None };
+            let (Some(d), Some(entry), Some(error)) =
+                (d.upgrade(), entry.upgrade(), error.upgrade())
+            else {
+                return None;
+            };
             let r = check_name(&entry.text(), &app.cfg.borrow().walls, except.as_deref());
             d.set_response_enabled("ok", r.is_ok());
             match &r {
@@ -119,7 +151,10 @@ pub fn ask_name(app: &Rc<App>, heading: &str, confirm: &str, initial: &str, exce
 
 /// Asks before deleting a wall; `done` runs on confirmation.
 pub fn confirm_delete(app: &Rc<App>, name: &str, done: impl Fn() + 'static) {
-    let d = adw::AlertDialog::new(Some(&format!("Delete “{name}”?")), Some("The cameras on screen stay as they are; only the saved wall is removed."));
+    let d = adw::AlertDialog::new(
+        Some(&format!("Delete “{name}”?")),
+        Some("The cameras on screen stay as they are; only the saved wall is removed."),
+    );
     d.add_response("cancel", "Cancel");
     d.add_response("delete", "Delete");
     d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -133,11 +168,19 @@ mod tests {
     use super::*;
 
     fn cam(site: &str, channel: u32) -> Option<LiveCam> {
-        Some(LiveCam { site: site.into(), channel, main: false })
+        Some(LiveCam {
+            site: site.into(),
+            channel,
+            main: false,
+        })
     }
 
     fn wall(name: &str, layout: usize, tiles: Vec<Option<LiveCam>>) -> Wall {
-        Wall { name: name.into(), layout, tiles }
+        Wall {
+            name: name.into(),
+            layout,
+            tiles,
+        }
     }
 
     #[test]
@@ -162,9 +205,17 @@ mod tests {
     #[test]
     fn dirty_tracking() {
         // No wall loaded: an unsaved layout, not a modified wall.
-        let mut c = Config { layout: 4, live: vec![cam("hq", 1), cam("dock", 2)], ..Default::default() };
+        let mut c = Config {
+            layout: 4,
+            live: vec![cam("hq", 1), cam("dock", 2)],
+            ..Default::default()
+        };
         assert!(!is_dirty(&c));
-        c.walls.push(wall("Mixed", 4, vec![cam("hq", 1), cam("dock", 2), None, None]));
+        c.walls.push(wall(
+            "Mixed",
+            4,
+            vec![cam("hq", 1), cam("dock", 2), None, None],
+        ));
         c.active_wall = Some("Mixed".into());
         // Trailing empty tiles do not count as a difference.
         assert!(!is_dirty(&c));
@@ -172,7 +223,10 @@ mod tests {
         assert!(is_dirty(&c), "HD toggle changes the wall");
         c.live[1].as_mut().unwrap().main = false;
         c.live[1].as_mut().unwrap().site = "hq".into();
-        assert!(is_dirty(&c), "same channel on another site is a different camera");
+        assert!(
+            is_dirty(&c),
+            "same channel on another site is a different camera"
+        );
         c.live[1] = cam("dock", 2);
         c.layout = 9;
         assert!(is_dirty(&c));
@@ -189,7 +243,10 @@ mod tests {
         assert!(check_name("docks", &walls, None).is_err());
         assert!(check_name(" Front", &walls, None).is_err());
         // Renaming a wall to itself (or a new case of itself) is fine.
-        assert_eq!(check_name("DOCKS", &walls, Some("Docks")), Ok("DOCKS".into()));
+        assert_eq!(
+            check_name("DOCKS", &walls, Some("Docks")),
+            Ok("DOCKS".into())
+        );
         assert!(check_name("Front", &walls, Some("Docks")).is_err());
     }
 }

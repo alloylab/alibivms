@@ -67,7 +67,13 @@ impl VideoInfo {
 
 impl Player {
     /// `live` keeps latency low and drops late frames; replay favours smoothness.
-    pub fn new(url: &str, creds: &Credentials, live: bool, software: bool, on_event: impl Fn(Event) + 'static) -> anyhow::Result<Self> {
+    pub fn new(
+        url: &str,
+        creds: &Credentials,
+        live: bool,
+        software: bool,
+        on_event: impl Fn(Event) + 'static,
+    ) -> anyhow::Result<Self> {
         let pipeline = gst::Pipeline::new();
         let src = gst::ElementFactory::make("rtspsrc")
             .property("location", url)
@@ -84,7 +90,9 @@ impl Player {
         if software {
             decode.set_property("force-sw-decoders", true);
         }
-        let queue = gst::ElementFactory::make("queue").property("max-size-buffers", 3u32).build()?;
+        let queue = gst::ElementFactory::make("queue")
+            .property("max-size-buffers", 3u32)
+            .build()?;
         let convert = gst::ElementFactory::make("videoconvert").build()?;
         let sink = gst::ElementFactory::make("gtk4paintablesink").build()?;
         if live {
@@ -97,15 +105,21 @@ impl Player {
         gst::Element::link_many([&queue, &convert, &sink])?;
         let frames: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
         let f = frames.clone();
-        queue.static_pad("sink").unwrap().add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-            f.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            gst::PadProbeReturn::Ok
-        });
+        queue
+            .static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                f.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                gst::PadProbeReturn::Ok
+            });
 
         // Video and audio tracks only; every pad gets linked, as an unlinked one would stall.
         src.connect("select-stream", false, |args| {
             let caps = args.get(2).and_then(|v| v.get::<gst::Caps>().ok());
-            let media = caps.as_ref().and_then(|c| c.structure(0)).and_then(|s| s.get::<String>("media").ok());
+            let media = caps
+                .as_ref()
+                .and_then(|c| c.structure(0))
+                .and_then(|s| s.get::<String>("media").ok());
             Some(matches!(media.as_deref(), Some("video" | "audio")).to_value())
         });
         let codec: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
@@ -114,23 +128,36 @@ impl Player {
         let pipe_weak = pipeline.downgrade();
         let (codec2, audio_pad2) = (codec.clone(), audio_pad.clone());
         src.connect_pad_added(move |src, pad| {
-            let s = pad.current_caps().and_then(|c| c.structure(0).map(|s| s.to_owned()));
+            let s = pad
+                .current_caps()
+                .and_then(|c| c.structure(0).map(|s| s.to_owned()));
             if s.as_ref().and_then(|s| s.get::<&str>("media").ok()) == Some("audio") {
-                let Some(pipeline) = pipe_weak.upgrade() else { return };
-                let mut slot = audio_pad2.lock().unwrap();
+                let Some(pipeline) = pipe_weak.upgrade() else {
+                    return;
+                };
+                let mut slot = audio_pad2.lock().unwrap_or_else(|e| e.into_inner());
                 if slot.is_some() {
                     return;
                 }
                 if park(&pipeline, pad) {
                     *slot = Some(pad.clone());
-                    let _ = src.post_message(gst::message::Application::builder(gst::Structure::new_empty(AUDIO_MSG)).src(src).build());
+                    let _ = src.post_message(
+                        gst::message::Application::builder(gst::Structure::new_empty(AUDIO_MSG))
+                            .src(src)
+                            .build(),
+                    );
                 }
                 return;
             }
-            if let Some(enc) = s.as_ref().and_then(|s| s.get::<String>("encoding-name").ok()) {
-                *codec2.lock().unwrap() = Some(enc);
+            if let Some(enc) = s
+                .as_ref()
+                .and_then(|s| s.get::<String>("encoding-name").ok())
+            {
+                *codec2.lock().unwrap_or_else(|e| e.into_inner()) = Some(enc);
             }
-            let Some(decode) = decode_weak.upgrade() else { return };
+            let Some(decode) = decode_weak.upgrade() else {
+                return;
+            };
             let sinkpad = decode.static_pad("sink").unwrap();
             if !sinkpad.is_linked() {
                 let _ = pad.link(&sinkpad);
@@ -138,15 +165,18 @@ impl Player {
         });
         let hardware = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let selected = hardware.clone();
-        decode.downcast_ref::<gst::Bin>().expect("decodebin is a bin").connect_deep_element_added(move |_, _, el| {
-            if let Some(f) = el.factory()
-                && f.has_type(gst::ElementFactoryType::DECODER)
-            {
-                let hw = f.has_type(gst::ElementFactoryType::HARDWARE);
-                selected.store(hw, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!(decoder = %f.name(), hardware = hw, "video decoder chosen");
-            }
-        });
+        decode
+            .downcast_ref::<gst::Bin>()
+            .expect("decodebin is a bin")
+            .connect_deep_element_added(move |_, _, el| {
+                if let Some(f) = el.factory()
+                    && f.has_type(gst::ElementFactoryType::DECODER)
+                {
+                    let hw = f.has_type(gst::ElementFactoryType::HARDWARE);
+                    selected.store(hw, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(decoder = %f.name(), hardware = hw, "video decoder chosen");
+                }
+            });
         start_at_keyframe(&decode);
         let queue_weak = queue.downgrade();
         decode.connect_pad_added(move |_, pad| {
@@ -154,7 +184,9 @@ impl Player {
                 .current_caps()
                 .and_then(|c| c.structure(0).map(|s| s.name().starts_with("video/")))
                 .unwrap_or(false);
-            let Some(queue) = queue_weak.upgrade() else { return };
+            let Some(queue) = queue_weak.upgrade() else {
+                return;
+            };
             let sinkpad = queue.static_pad("sink").unwrap();
             if is_video && !sinkpad.is_linked() {
                 let _ = pad.link(&sinkpad);
@@ -170,7 +202,9 @@ impl Player {
             use gst::MessageView;
             let from_audio = || {
                 let bin = audio2.borrow().as_ref().map(|(b, _)| b.clone());
-                bin.zip(msg.src()).is_some_and(|(b, s)| s == b.upcast_ref::<gst::Object>() || s.has_as_ancestor(&b))
+                bin.zip(msg.src()).is_some_and(|(b, s)| {
+                    s == b.upcast_ref::<gst::Object>() || s.has_as_ancestor(&b)
+                })
             };
             match msg.view() {
                 MessageView::Error(e) if from_audio() => {
@@ -180,27 +214,44 @@ impl Player {
                     audio2.borrow_mut().take();
                     on_event(Event::AudioFailed(e.error().to_string()));
                 }
-                MessageView::Application(a) if a.structure().is_some_and(|s| s.name() == AUDIO_MSG) => on_event(Event::HasAudio),
-                MessageView::Application(a) if a.structure().is_some_and(|s| s.name() == AUDIO_FAILED_MSG) => {
+                MessageView::Application(a)
+                    if a.structure().is_some_and(|s| s.name() == AUDIO_MSG) =>
+                {
+                    on_event(Event::HasAudio)
+                }
+                MessageView::Application(a)
+                    if a.structure().is_some_and(|s| s.name() == AUDIO_FAILED_MSG) =>
+                {
                     audio2.borrow_mut().take();
-                    let reason = a.structure().and_then(|s| s.get::<String>("reason").ok()).unwrap_or_else(|| "could not attach audio output".into());
+                    let reason = a
+                        .structure()
+                        .and_then(|s| s.get::<String>("reason").ok())
+                        .unwrap_or_else(|| "could not attach audio output".into());
                     on_event(Event::AudioFailed(reason));
                 }
                 MessageView::Error(e) => {
                     let detail = e.debug().map(|d| d.to_string()).unwrap_or_default();
                     tracing::warn!(error = %e.error(), %detail, "video pipeline error");
-                    let hardware_error = msg.src().and_then(|s| s.downcast_ref::<gst::Element>())
-                        .and_then(|el| el.factory()).is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE));
+                    let hardware_error = msg
+                        .src()
+                        .and_then(|s| s.downcast_ref::<gst::Element>())
+                        .and_then(|el| el.factory())
+                        .is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE));
                     if hardware_error && !software {
                         on_event(Event::HardwareFailed);
                     } else {
-                        on_event(Event::Error(friendly_error(&e.error().to_string(), &detail)));
+                        on_event(Event::Error(friendly_error(
+                            &e.error().to_string(),
+                            &detail,
+                        )));
                     }
                 }
                 MessageView::Eos(_) => on_event(Event::Ended),
                 MessageView::Buffering(b) => on_event(Event::Buffering(b.percent())),
                 MessageView::StateChanged(s) => {
-                    let ours = weak.upgrade().is_some_and(|p| msg.src() == Some(p.upcast_ref::<gst::Object>()));
+                    let ours = weak
+                        .upgrade()
+                        .is_some_and(|p| msg.src() == Some(p.upcast_ref::<gst::Object>()));
                     if ours && s.current() == gst::State::Playing && !*reported_playing.borrow() {
                         *reported_playing.borrow_mut() = true;
                         on_event(Event::Playing);
@@ -216,7 +267,17 @@ impl Player {
             let _ = pipeline.set_state(gst::State::Null);
             return Err(e).context("starting video");
         }
-        Ok(Self { pipeline, hardware, paintable, queue, codec, audio_pad, audio, frames, _bus: bus })
+        Ok(Self {
+            pipeline,
+            hardware,
+            paintable,
+            queue,
+            codec,
+            audio_pad,
+            audio,
+            frames,
+            _bus: bus,
+        })
     }
 
     /// Plays or mutes the audio track. The first time sound is turned on the decoder and sink
@@ -229,7 +290,14 @@ impl Player {
         if !on {
             return Ok(());
         }
-        let Some(pad) = self.audio_pad.lock().unwrap().clone() else { return Ok(()) };
+        let Some(pad) = self
+            .audio_pad
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Ok(());
+        };
         let bin = audio_branch()?;
         let volume = bin.by_name("volume").expect("named in audio_branch");
         *self.audio.borrow_mut() = Some((bin.clone(), volume));
@@ -238,21 +306,28 @@ impl Player {
         // which clears `audio` and tells the UI.
         let pipeline = self.pipeline.downgrade();
         pad.add_probe(gst::PadProbeType::IDLE, move |pad, _| {
-            let Some(pipeline) = pipeline.upgrade() else { return gst::PadProbeReturn::Remove };
+            let Some(pipeline) = pipeline.upgrade() else {
+                return gst::PadProbeReturn::Remove;
+            };
             if let Some(old) = pad.peer().and_then(|p| p.parent_element()) {
                 let _ = pad.unlink(&old.static_pad("sink").unwrap());
                 let _ = old.set_state(gst::State::Null);
                 let _ = pipeline.remove(&old);
             }
-            let linked = pipeline.add(&bin).is_ok() && bin.sync_state_with_parent().is_ok() && pad.link(&bin.static_pad("sink").unwrap()).is_ok();
+            let linked = pipeline.add(&bin).is_ok()
+                && bin.sync_state_with_parent().is_ok()
+                && pad.link(&bin.static_pad("sink").unwrap()).is_ok();
             if !linked {
                 tracing::warn!("could not attach audio branch");
                 let _ = bin.set_state(gst::State::Null);
                 let _ = pipeline.remove(&bin);
                 // Back on a fakesink: an unlinked pad would stall the whole stream.
                 park(&pipeline, pad);
-                let s = gst::Structure::builder(AUDIO_FAILED_MSG).field("reason", "could not attach audio output").build();
-                let _ = pipeline.post_message(gst::message::Application::builder(s).src(&pipeline).build());
+                let s = gst::Structure::builder(AUDIO_FAILED_MSG)
+                    .field("reason", "could not attach audio output")
+                    .build();
+                let _ = pipeline
+                    .post_message(gst::message::Application::builder(s).src(&pipeline).build());
             }
             // The new sink needs the pipeline's latency to play live samples in time.
             let _ = pipeline.recalculate_latency();
@@ -273,7 +348,11 @@ impl Player {
     pub fn video_info(&self) -> Option<VideoInfo> {
         let caps = self.queue.static_pad("sink")?.current_caps()?;
         let s = caps.structure(0)?;
-        Some(VideoInfo { width: s.get("width").ok()?, height: s.get("height").ok()?, codec: self.codec.lock().unwrap().clone() })
+        Some(VideoInfo {
+            width: s.get("width").ok()?,
+            height: s.get("height").ok()?,
+            codec: self.codec.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        })
     }
 
     /// The frame on screen, for snapshots.
@@ -295,16 +374,24 @@ impl Player {
 
     /// Seconds of media played since the stream started (replay: offset from its begin time).
     pub fn position(&self) -> Option<f64> {
-        self.pipeline.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9)
+        self.pipeline
+            .query_position::<gst::ClockTime>()
+            .map(|t| t.nseconds() as f64 / 1e9)
     }
 
     pub fn set_paused(&self, paused: bool) {
-        let _ = self.pipeline.set_state(if paused { gst::State::Paused } else { gst::State::Playing });
+        let _ = self.pipeline.set_state(if paused {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        });
     }
 
     /// Asks the NVR to replay faster or slower (sent as RTSP `Scale`).
     pub fn set_rate(&self, rate: f64) {
-        let Some(pos) = self.pipeline.query_position::<gst::ClockTime>() else { return };
+        let Some(pos) = self.pipeline.query_position::<gst::ClockTime>() else {
+            return;
+        };
         let r = self.pipeline.seek(
             rate,
             gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
@@ -322,8 +409,16 @@ impl Player {
 /// Links `pad` (the camera's audio RTP pad) to a fresh `fakesink`, so the stream keeps flowing
 /// while no sound is wanted. False if that could not be set up.
 fn park(pipeline: &gst::Pipeline, pad: &gst::Pad) -> bool {
-    let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return false };
-    pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() && pad.link(&sink.static_pad("sink").unwrap()).is_ok()
+    let Ok(sink) = gst::ElementFactory::make("fakesink")
+        .property("sync", false)
+        .property("async", false)
+        .build()
+    else {
+        return false;
+    };
+    pipeline.add(&sink).is_ok()
+        && sink.sync_state_with_parent().is_ok()
+        && pad.link(&sink.static_pad("sink").unwrap()).is_ok()
 }
 
 /// `decodebin` → `audioconvert` → `audioresample` → `volume` → `autoaudiosink`, in one bin
@@ -331,22 +426,38 @@ fn park(pipeline: &gst::Pipeline, pad: &gst::Pad) -> bool {
 fn audio_branch() -> anyhow::Result<gst::Bin> {
     let bin = gst::Bin::with_name("audio");
     let decode = gst::ElementFactory::make("decodebin").build()?;
-    let convert = gst::ElementFactory::make("audioconvert").build().context("audioconvert missing")?;
-    let resample = gst::ElementFactory::make("audioresample").build().context("audioresample missing")?;
-    let volume = gst::ElementFactory::make("volume").name("volume").build().context("volume element missing")?;
-    let sink = gst::ElementFactory::make("autoaudiosink").build().context("no audio output (autoaudiosink missing)")?;
+    let convert = gst::ElementFactory::make("audioconvert")
+        .build()
+        .context("audioconvert missing")?;
+    let resample = gst::ElementFactory::make("audioresample")
+        .build()
+        .context("audioresample missing")?;
+    let volume = gst::ElementFactory::make("volume")
+        .name("volume")
+        .build()
+        .context("volume element missing")?;
+    let sink = gst::ElementFactory::make("autoaudiosink")
+        .build()
+        .context("no audio output (autoaudiosink missing)")?;
     bin.add_many([&decode, &convert, &resample, &volume, &sink])?;
     gst::Element::link_many([&convert, &resample, &volume, &sink])?;
     let convert_weak = convert.downgrade();
     decode.connect_pad_added(move |_, pad| {
-        let Some(convert) = convert_weak.upgrade() else { return };
+        let Some(convert) = convert_weak.upgrade() else {
+            return;
+        };
         let sinkpad = convert.static_pad("sink").unwrap();
-        let is_audio = pad.current_caps().and_then(|c| c.structure(0).map(|s| s.name().starts_with("audio/"))).unwrap_or(false);
+        let is_audio = pad
+            .current_caps()
+            .and_then(|c| c.structure(0).map(|s| s.name().starts_with("audio/")))
+            .unwrap_or(false);
         if is_audio && !sinkpad.is_linked() {
             let _ = pad.link(&sinkpad);
         }
     });
-    bin.add_pad(&gst::GhostPad::with_target(&decode.static_pad("sink").unwrap())?)?;
+    bin.add_pad(&gst::GhostPad::with_target(
+        &decode.static_pad("sink").unwrap(),
+    )?)?;
     Ok(bin)
 }
 
@@ -366,28 +477,40 @@ fn keep_depayloader_alive(el: &gst::Element) {
 /// each flush. A stream joined mid-GOP otherwise decodes frames without their reference, which
 /// VideoToolbox (macOS) paints solid green and libav smears grey.
 pub fn start_at_keyframe(decodebin: &gst::Element) {
-    let Some(bin) = decodebin.downcast_ref::<gst::Bin>() else { return };
+    let Some(bin) = decodebin.downcast_ref::<gst::Bin>() else {
+        return;
+    };
     bin.connect_deep_element_added(|_, _, el| {
         keep_depayloader_alive(el);
-        if !el.factory().is_some_and(|f| f.has_type(gst::ElementFactoryType::DECODER)) {
+        if !el
+            .factory()
+            .is_some_and(|f| f.has_type(gst::ElementFactoryType::DECODER))
+        {
             return;
         }
-        let Some(pad) = el.static_pad("sink") else { return };
+        let Some(pad) = el.static_pad("sink") else {
+            return;
+        };
         let waiting = std::sync::atomic::AtomicBool::new(true);
-        pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_FLUSH, move |_, info| {
-            use std::sync::atomic::Ordering::Relaxed;
-            match &info.data {
-                Some(gst::PadProbeData::Buffer(b)) if waiting.load(Relaxed) => {
-                    if b.flags().contains(gst::BufferFlags::DELTA_UNIT) {
-                        return gst::PadProbeReturn::Drop;
+        pad.add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_FLUSH,
+            move |_, info| {
+                use std::sync::atomic::Ordering::Relaxed;
+                match &info.data {
+                    Some(gst::PadProbeData::Buffer(b)) if waiting.load(Relaxed) => {
+                        if b.flags().contains(gst::BufferFlags::DELTA_UNIT) {
+                            return gst::PadProbeReturn::Drop;
+                        }
+                        waiting.store(false, Relaxed);
                     }
-                    waiting.store(false, Relaxed);
+                    Some(gst::PadProbeData::Event(e)) if e.type_() == gst::EventType::FlushStop => {
+                        waiting.store(true, Relaxed)
+                    }
+                    _ => {}
                 }
-                Some(gst::PadProbeData::Event(e)) if e.type_() == gst::EventType::FlushStop => waiting.store(true, Relaxed),
-                _ => {}
-            }
-            gst::PadProbeReturn::Ok
-        });
+                gst::PadProbeReturn::Ok
+            },
+        );
     });
 }
 
@@ -395,7 +518,9 @@ pub fn start_at_keyframe(decodebin: &gst::Element) {
 /// under load. Hardware decoders (VA-API, NVDEC) outrank both when installed.
 pub fn tune_decoders() {
     let registry = gst::Registry::get();
-    if registry.lookup_feature("avdec_h265").is_some() && let Some(f) = registry.lookup_feature("libde265dec") {
+    if registry.lookup_feature("avdec_h265").is_some()
+        && let Some(f) = registry.lookup_feature("libde265dec")
+    {
         f.set_rank(gst::Rank::NONE);
     }
 }
@@ -451,13 +576,32 @@ mod tests {
         let src = pipeline.by_name("src").unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         // FU-A start of a slice, then a whole slice, then another.
-        for (seq, payload) in [(1, &[0x7c, 0x81, 1, 2, 3][..]), (2, &[0x41, 0x9a, 1, 2, 3]), (3, &[0x41, 0x9a, 4, 5, 6])] {
-            assert_eq!(src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&rtp(seq, payload)]), gst::FlowReturn::Ok);
+        for (seq, payload) in [
+            (1, &[0x7c, 0x81, 1, 2, 3][..]),
+            (2, &[0x41, 0x9a, 1, 2, 3]),
+            (3, &[0x41, 0x9a, 4, 5, 6]),
+        ] {
+            assert_eq!(
+                src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&rtp(seq, payload)]),
+                gst::FlowReturn::Ok
+            );
         }
-        assert_eq!(src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]), gst::FlowReturn::Ok);
-        let msg = pipeline.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        assert_eq!(
+            src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]),
+            gst::FlowReturn::Ok
+        );
+        let msg = pipeline.bus().unwrap().timed_pop_filtered(
+            gst::ClockTime::from_seconds(10),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
         pipeline.set_state(gst::State::Null).unwrap();
-        assert!(matches!(msg.as_ref().map(|m| m.view()), Some(gst::MessageView::Eos(_))), "{msg:?}");
+        assert!(
+            matches!(
+                msg.as_ref().map(|m| m.view()),
+                Some(gst::MessageView::Eos(_))
+            ),
+            "{msg:?}"
+        );
     }
 }
 
@@ -466,9 +610,18 @@ mod tests {
 #[test]
 #[ignore = "24-hour live decoder soak; set ALIBI_SOAK_SECONDS for a shorter run"]
 fn live_decoder_soak() {
-    use std::{sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::{Duration, Instant},
+    };
     gst::init().unwrap();
-    let seconds = std::env::var("ALIBI_SOAK_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(86400);
+    let seconds = std::env::var("ALIBI_SOAK_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(86400);
     let start = Instant::now();
     let make = || {
         let pipeline = gst::parse::launch(
@@ -479,10 +632,15 @@ fn live_decoder_soak() {
         start_at_keyframe(&decode);
         let count = Arc::new(AtomicU64::new(0));
         let frames = count.clone();
-        pipeline.by_name("view").unwrap().static_pad("sink").unwrap().add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-            frames.fetch_add(1, Ordering::Relaxed);
-            gst::PadProbeReturn::Ok
-        });
+        pipeline
+            .by_name("view")
+            .unwrap()
+            .static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                frames.fetch_add(1, Ordering::Relaxed);
+                gst::PadProbeReturn::Ok
+            });
         pipeline.set_state(gst::State::Playing).unwrap();
         (pipeline, count)
     };
@@ -490,9 +648,15 @@ fn live_decoder_soak() {
     let mut total = 0;
     let mut round = 0;
     while start.elapsed().as_secs() < seconds {
-        std::thread::sleep(Duration::from_secs((seconds - start.elapsed().as_secs().min(seconds)).clamp(1, 30)));
+        std::thread::sleep(Duration::from_secs(
+            (seconds - start.elapsed().as_secs().min(seconds)).clamp(1, 30),
+        ));
         for (pipeline, count) in &cameras {
-            if let Some(msg) = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos]) {
+            if let Some(msg) = pipeline
+                .bus()
+                .unwrap()
+                .pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
+            {
                 panic!("unexpected stream termination {msg:?}");
             }
             let frames = count.swap(0, Ordering::Relaxed);
@@ -500,7 +664,11 @@ fn live_decoder_soak() {
             total += frames;
         }
         let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        eprintln!("elapsed={} frames={total} {}", start.elapsed().as_secs(), rss.lines().find(|l| l.starts_with("VmRSS")).unwrap_or(""));
+        eprintln!(
+            "elapsed={} frames={total} {}",
+            start.elapsed().as_secs(),
+            rss.lines().find(|l| l.starts_with("VmRSS")).unwrap_or("")
+        );
         let tile = &mut cameras[round % 4];
         tile.0.set_state(gst::State::Null).unwrap();
         *tile = make();

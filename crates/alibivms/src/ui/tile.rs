@@ -55,7 +55,10 @@ pub fn cam_to_drag(cam: &Cam) -> String {
 
 pub fn cam_from_drag(s: &str) -> Option<Cam> {
     let (site, ch) = s.split_once(CAM_SEP)?;
-    Some(Cam { site: site.to_string(), channel: ch.parse().ok()? })
+    Some(Cam {
+        site: site.to_string(),
+        channel: ch.parse().ok()?,
+    })
 }
 
 pub struct Tile {
@@ -137,50 +140,178 @@ impl Tile {
         frame.append(&zoom);
 
         // Camera name, bottom left; controls along the top on hover; badges bottom right.
-        let name = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["tile-name"]).build();
-        let site = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["tile-site"]).build();
-        let titles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::Start).valign(gtk::Align::End).css_classes(["tile-caption"]).visible(false).build();
+        let name = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["tile-name"])
+            .build();
+        let site = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["tile-site"])
+            .build();
+        let titles = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::End)
+            .css_classes(["tile-caption"])
+            .visible(false)
+            .build();
         titles.append(&name);
         titles.append(&site);
-        let info = gtk::Label::builder().css_classes(["tile-badge"]).valign(gtk::Align::Center).visible(false).build();
-        let sd = gtk::ToggleButton::builder().label("SD").active(true).tooltip_text("Sub stream: light on bandwidth").build();
-        let hd = gtk::ToggleButton::builder().label("HD").group(&sd).tooltip_text("Main stream: full resolution").build();
-        let quality = gtk::Box::builder().css_classes(["linked", "tile-quality"]).valign(gtk::Align::Center).build();
+        let info = gtk::Label::builder()
+            .css_classes(["tile-badge"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let sd = gtk::ToggleButton::builder()
+            .label("SD")
+            .active(true)
+            .tooltip_text("Sub stream: light on bandwidth")
+            .build();
+        let hd = gtk::ToggleButton::builder()
+            .label("HD")
+            .group(&sd)
+            .tooltip_text("Main stream: full resolution")
+            .build();
+        let quality = gtk::Box::builder()
+            .css_classes(["linked", "tile-quality"])
+            .valign(gtk::Align::Center)
+            .build();
         quality.append(&sd);
         quality.append(&hd);
-        let snapshot = gtk::Button::builder().icon_name("camera-photo-symbolic").tooltip_text("Save snapshot").css_classes(["flat", "tile-btn"]).valign(gtk::Align::Center).build();
-        let audio = gtk::ToggleButton::builder().icon_name("audio-volume-muted-symbolic").tooltip_text("Sound").css_classes(["flat", "tile-btn"]).valign(gtk::Align::Center).visible(false).build();
-        let ptz = gtk::MenuButton::builder().icon_name("find-location-symbolic").tooltip_text("PTZ controls").css_classes(["flat", "tile-btn"]).valign(gtk::Align::Center).visible(false).build();
-        let restore = gtk::Button::builder().icon_name("view-restore-symbolic").tooltip_text("Back to grid (Esc)").css_classes(["flat", "tile-btn"]).valign(gtk::Align::Center).visible(false).build();
-        let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Remove camera").css_classes(["flat", "tile-btn"]).valign(gtk::Align::Center).build();
-        let bar_box = gtk::Box::builder().spacing(6).css_classes(["tile-bar"]).build();
+        let snapshot = gtk::Button::builder()
+            .icon_name("camera-photo-symbolic")
+            .tooltip_text("Save snapshot")
+            .css_classes(["flat", "tile-btn"])
+            .valign(gtk::Align::Center)
+            .build();
+        let audio = gtk::ToggleButton::builder()
+            .icon_name("audio-volume-muted-symbolic")
+            .tooltip_text("Sound")
+            .css_classes(["flat", "tile-btn"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let ptz = gtk::MenuButton::builder()
+            .icon_name("find-location-symbolic")
+            .tooltip_text("PTZ controls")
+            .css_classes(["flat", "tile-btn"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let restore = gtk::Button::builder()
+            .icon_name("view-restore-symbolic")
+            .tooltip_text("Back to grid (Esc)")
+            .css_classes(["flat", "tile-btn"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Remove camera")
+            .css_classes(["flat", "tile-btn"])
+            .valign(gtk::Align::Center)
+            .build();
+        let bar_box = gtk::Box::builder()
+            .spacing(6)
+            .css_classes(["tile-bar"])
+            .build();
         bar_box.append(&gtk::Box::builder().hexpand(true).build());
-        for w in [info.upcast_ref::<gtk::Widget>(), quality.upcast_ref(), audio.upcast_ref(), snapshot.upcast_ref(), ptz.upcast_ref(), restore.upcast_ref(), close.upcast_ref()] {
+        for w in [
+            info.upcast_ref::<gtk::Widget>(),
+            quality.upcast_ref(),
+            audio.upcast_ref(),
+            snapshot.upcast_ref(),
+            ptz.upcast_ref(),
+            restore.upcast_ref(),
+            close.upcast_ref(),
+        ] {
             bar_box.append(w);
         }
-        let bar = gtk::Revealer::builder().child(&bar_box).transition_type(gtk::RevealerTransitionType::Crossfade).valign(gtk::Align::Start).build();
+        let bar = gtk::Revealer::builder()
+            .child(&bar_box)
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .valign(gtk::Align::Start)
+            .build();
 
-        let live_badge = gtk::Label::builder().label("● LIVE").css_classes(["live-badge"]).valign(gtk::Align::Center).visible(false).build();
-        let zoom_badge = gtk::Button::builder().css_classes(["zoom-badge"]).tooltip_text("Reset zoom").valign(gtk::Align::Center).visible(false).build();
-        let badges = gtk::Box::builder().spacing(6).halign(gtk::Align::End).valign(gtk::Align::End).margin_end(8).margin_bottom(8).build();
+        let live_badge = gtk::Label::builder()
+            .label("● LIVE")
+            .css_classes(["live-badge"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let zoom_badge = gtk::Button::builder()
+            .css_classes(["zoom-badge"])
+            .tooltip_text("Reset zoom")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let badges = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .margin_end(8)
+            .margin_bottom(8)
+            .build();
         badges.append(&zoom_badge);
         badges.append(&live_badge);
 
         // Centre status: spinner / message / retry.
-        let spinner = adw::Spinner::builder().width_request(28).height_request(28).build();
-        let status = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).max_width_chars(40).build();
-        let retry = gtk::Button::builder().label("Retry").css_classes(["pill", "small-pill"]).halign(gtk::Align::Center).visible(false).build();
-        let status_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).halign(gtk::Align::Center).valign(gtk::Align::Center).css_classes(["tile-status"]).visible(false).build();
+        let spinner = adw::Spinner::builder()
+            .width_request(28)
+            .height_request(28)
+            .build();
+        let status = gtk::Label::builder()
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .max_width_chars(40)
+            .build();
+        let retry = gtk::Button::builder()
+            .label("Retry")
+            .css_classes(["pill", "small-pill"])
+            .halign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let status_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .css_classes(["tile-status"])
+            .visible(false)
+            .build();
         status_box.append(&spinner);
         status_box.append(&status);
         status_box.append(&retry);
 
-        let placeholder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).halign(gtk::Align::Center).valign(gtk::Align::Center).css_classes(["tile-empty"]).build();
-        let icon = gtk::Image::builder().icon_name("camera-video-symbolic").pixel_size(40).build();
+        let placeholder = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .css_classes(["tile-empty"])
+            .build();
+        let icon = gtk::Image::builder()
+            .icon_name("camera-video-symbolic")
+            .pixel_size(40)
+            .build();
         placeholder.append(&icon);
-        placeholder.append(&gtk::Label::builder().label(placeholder_text).wrap(true).justify(gtk::Justification::Center).build());
+        placeholder.append(
+            &gtk::Label::builder()
+                .label(placeholder_text)
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .build(),
+        );
 
-        let root = gtk::Overlay::builder().child(&frame).hexpand(true).vexpand(true).focusable(true).css_classes(["tile-root"]).build();
+        let root = gtk::Overlay::builder()
+            .child(&frame)
+            .hexpand(true)
+            .vexpand(true)
+            .focusable(true)
+            .css_classes(["tile-root"])
+            .build();
         root.add_overlay(&placeholder);
         root.add_overlay(&status_box);
         root.add_overlay(&titles);
@@ -295,7 +426,11 @@ impl Tile {
         self.audio.connect_toggled(move |b| {
             let Some(t) = weak.upgrade() else { return };
             let on = b.is_active();
-            b.set_icon_name(if on { "audio-volume-high-symbolic" } else { "audio-volume-muted-symbolic" });
+            b.set_icon_name(if on {
+                "audio-volume-high-symbolic"
+            } else {
+                "audio-volume-muted-symbolic"
+            });
             b.set_tooltip_text(Some(if on { "Mute" } else { "Sound" }));
             let r = t.player.borrow().as_ref().map(|p| p.set_audio(on));
             match r {
@@ -340,7 +475,9 @@ impl Tile {
 
         // Drag a camera from one Live tile to another (when not zoomed: then dragging pans).
         if self.mode == Mode::Live {
-            let drag = gtk::DragSource::builder().actions(gdk::DragAction::COPY).build();
+            let drag = gtk::DragSource::builder()
+                .actions(gdk::DragAction::COPY)
+                .build();
             let weak = Rc::downgrade(self);
             drag.connect_prepare(move |_, _, _| {
                 let t = weak.upgrade()?;
@@ -348,7 +485,9 @@ impl Tile {
                     return None;
                 }
                 let cam = t.cam.borrow().clone()?;
-                Some(gdk::ContentProvider::for_value(&cam_to_drag(&cam).to_value()))
+                Some(gdk::ContentProvider::for_value(
+                    &cam_to_drag(&cam).to_value(),
+                ))
             });
             let weak = Rc::downgrade(self);
             drag.connect_drag_begin(move |src, _| {
@@ -363,8 +502,12 @@ impl Tile {
         let drop = gtk::DropTarget::new(glib::types::Type::STRING, gdk::DragAction::COPY);
         let weak = Rc::downgrade(self);
         drop.connect_drop(move |_, value, _, _| {
-            let Some(t) = weak.upgrade() else { return false };
-            let Some(cam) = value.get::<String>().ok().and_then(|s| cam_from_drag(&s)) else { return false };
+            let Some(t) = weak.upgrade() else {
+                return false;
+            };
+            let Some(cam) = value.get::<String>().ok().and_then(|s| cam_from_drag(&s)) else {
+                return false;
+            };
             if let Some(f) = t.on_drop.borrow().as_ref() {
                 f(cam);
                 return true;
@@ -377,15 +520,27 @@ impl Tile {
         let group = gio::SimpleActionGroup::new();
         let weak = Rc::downgrade(self);
         let act = gio::SimpleAction::new("snapshot", None);
-        act.connect_activate(move |_, _| if let Some(t) = weak.upgrade() { t.save_snapshot() });
+        act.connect_activate(move |_, _| {
+            if let Some(t) = weak.upgrade() {
+                t.save_snapshot()
+            }
+        });
         group.add_action(&act);
         let weak = Rc::downgrade(self);
         let act = gio::SimpleAction::new("hd", None);
-        act.connect_activate(move |_, _| if let Some(t) = weak.upgrade() { t.hd.set_active(true) });
+        act.connect_activate(move |_, _| {
+            if let Some(t) = weak.upgrade() {
+                t.hd.set_active(true)
+            }
+        });
         group.add_action(&act);
         let weak = Rc::downgrade(self);
         let act = gio::SimpleAction::new("sd", None);
-        act.connect_activate(move |_, _| if let Some(t) = weak.upgrade() { t.sd.set_active(true) });
+        act.connect_activate(move |_, _| {
+            if let Some(t) = weak.upgrade() {
+                t.sd.set_active(true)
+            }
+        });
         group.add_action(&act);
         let weak = Rc::downgrade(self);
         let act = gio::SimpleAction::new("diagnostics", None);
@@ -407,12 +562,20 @@ impl Tile {
         });
         group.add_action(&act);
         let weak = Rc::downgrade(self);
-        self.zoom_reset.connect_activate(move |_, _| if let Some(t) = weak.upgrade() { t.reset_zoom() });
+        self.zoom_reset.connect_activate(move |_, _| {
+            if let Some(t) = weak.upgrade() {
+                t.reset_zoom()
+            }
+        });
         self.zoom_reset.set_enabled(false);
         group.add_action(&self.zoom_reset);
         let weak = Rc::downgrade(self);
         let act = gio::SimpleAction::new("remove", None);
-        act.connect_activate(move |_, _| if let Some(t) = weak.upgrade() { t.close.emit_clicked() });
+        act.connect_activate(move |_, _| {
+            if let Some(t) = weak.upgrade() {
+                t.close.emit_clicked()
+            }
+        });
         group.add_action(&act);
         self.root.insert_action_group("tile", Some(&group));
 
@@ -452,12 +615,18 @@ impl Tile {
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let weak = Rc::downgrade(self);
         scroll.connect_scroll(move |_, _, dy| {
-            let Some(t) = weak.upgrade() else { return glib::Propagation::Proceed };
+            let Some(t) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
             if t.player.borrow().is_none() {
                 return glib::Propagation::Proceed;
             }
             let (x, y) = t.pointer.get();
-            let p = t.root.compute_point(&t.zoom, &gtk::graphene::Point::new(x as f32, y as f32)).map(|p| (p.x() as f64, p.y() as f64)).unwrap_or((x, y));
+            let p = t
+                .root
+                .compute_point(&t.zoom, &gtk::graphene::Point::new(x as f32, y as f32))
+                .map(|p| (p.x() as f64, p.y() as f64))
+                .unwrap_or((x, y));
             let z = t.zoom.zoom() * 1.25f64.powf(-dy);
             t.zoom.zoom_at(if z < 1.05 { 1.0 } else { z }, p.0, p.1);
             t.update_zoom();
@@ -475,7 +644,9 @@ impl Tile {
         });
         let weak = Rc::downgrade(self);
         drag.connect_drag_update(move |_, dx, dy| {
-            let Some(t) = weak.upgrade().filter(|t| t.zoom.zoom() > 1.0) else { return };
+            let Some(t) = weak.upgrade().filter(|t| t.zoom.zoom() > 1.0) else {
+                return;
+            };
             t.zoom.set_cursor_from_name(Some("grabbing"));
             t.zoom.pan_from(from.get(), dx, dy);
         });
@@ -520,16 +691,25 @@ impl Tile {
         let has_cam = self.cam.borrow().is_some();
         self.caption.set_visible(has_cam);
         // Keep it up while the PTZ popover is open: the pointer has left the tile for the popover.
-        self.bar.set_reveal_child(has_cam && (self.hovered.get() || self.ptz.is_active()));
+        self.bar
+            .set_reveal_child(has_cam && (self.hovered.get() || self.ptz.is_active()));
     }
 
     pub fn stream(&self) -> Stream {
-        if self.hd.is_active() { Stream::Main } else { Stream::Sub }
+        if self.hd.is_active() {
+            Stream::Main
+        } else {
+            Stream::Sub
+        }
     }
 
     /// Sets the stream without restarting video (used before a camera is assigned).
     pub fn set_main_stream(&self, main: bool) {
-        if main { self.hd.set_active(true) } else { self.sd.set_active(true) }
+        if main {
+            self.hd.set_active(true)
+        } else {
+            self.sd.set_active(true)
+        }
     }
 
     /// Shows `cam` (live: starts streaming; playback: waits for `play_replay`).
@@ -558,9 +738,16 @@ impl Tile {
 
     /// Updates titles and the PTZ button once the NVR has reported channel names and types.
     pub fn refresh_label(self: &Rc<Self>) {
-        let Some(cam) = self.cam.borrow().clone() else { return };
-        let ch = self.app.sites.get(&cam.site).and_then(|s| s.channel(cam.channel));
-        self.name.set_label(&self.app.channel_name(&cam.site, cam.channel));
+        let Some(cam) = self.cam.borrow().clone() else {
+            return;
+        };
+        let ch = self
+            .app
+            .sites
+            .get(&cam.site)
+            .and_then(|s| s.channel(cam.channel));
+        self.name
+            .set_label(&self.app.channel_name(&cam.site, cam.channel));
         self.site.set_label(&self.app.site_name(&cam.site));
         self.root.set_tooltip_text(Some(&self.app.cam_label(&cam)));
         let is_ptz = self.mode == Mode::Live && ch.is_some() && self.app.ptz(&cam).0;
@@ -573,7 +760,8 @@ impl Tile {
             return;
         }
         self.ptz.set_visible(cam.is_some());
-        self.ptz.set_popover(cam.as_ref().map(|c| self.ptz_popover(c)).as_ref());
+        self.ptz
+            .set_popover(cam.as_ref().map(|c| self.ptz_popover(c)).as_ref());
         *self.ptz_for.borrow_mut() = cam;
     }
 
@@ -600,7 +788,9 @@ impl Tile {
     }
 
     pub fn stop(&self) {
-        if let Some(cancel) = self.pending.borrow_mut().take() { cancel.cancel(); }
+        if let Some(cancel) = self.pending.borrow_mut().take() {
+            cancel.cancel();
+        }
         self.request.set(self.request.get() + 1);
         self.ready.set(false);
         self.started_at.set(None);
@@ -623,7 +813,11 @@ impl Tile {
         match self.mode {
             Mode::Live => self.play_live(),
             Mode::Playback => {
-                if let Some(s) = self.wall_time().map(|t| t as i64).or(self.last_replay.get()) {
+                if let Some(s) = self
+                    .wall_time()
+                    .map(|t| t as i64)
+                    .or(self.last_replay.get())
+                {
                     self.play_replay(s);
                 }
             }
@@ -636,20 +830,40 @@ impl Tile {
     }
 
     pub fn play_live(self: &Rc<Self>) {
-        if self.suspended.get() { return; }
-        let Some(cam) = self.cam.borrow().clone() else { return };
-        let stream = if self.reduced.get() { Stream::Sub } else { self.stream() };
+        if self.suspended.get() {
+            return;
+        }
+        let Some(cam) = self.cam.borrow().clone() else {
+            return;
+        };
+        let stream = if self.reduced.get() {
+            Stream::Sub
+        } else {
+            self.stream()
+        };
         let ch = cam.channel;
-        self.start(cam, move |site| async move { site.client.live_stream_url(ch, stream).await }, true, None);
+        self.start(
+            cam,
+            move |site| async move { site.client.live_stream_url(ch, stream).await },
+            true,
+            None,
+        );
     }
 
     pub fn play_replay(self: &Rc<Self>, start: i64) {
-        let Some(cam) = self.cam.borrow().clone() else { return };
+        let Some(cam) = self.cam.borrow().clone() else {
+            return;
+        };
         let stream = self.stream();
         let end = (start + REPLAY_WINDOW).min(now());
         let ch = cam.channel;
         self.last_replay.set(Some(start));
-        self.start(cam, move |site| async move { site.client.record_url(ch, start, end, stream).await }, false, Some((start, end)));
+        self.start(
+            cam,
+            move |site| async move { site.client.record_url(ch, start, end, stream).await },
+            false,
+            Some((start, end)),
+        );
     }
 
     /// Waits before the next automatic live restart, longer after each failure in a row.
@@ -659,7 +873,13 @@ impl Tile {
         let n = self.restarts.get();
         self.restarts.set(n.saturating_add(1));
         let delay = retry_delay(n);
-        if reduce_quality(n, self.stream() == Stream::Main, self.app.cfg.borrow().layout, self.restore.is_visible(), self.reduced.get()) {
+        if reduce_quality(
+            n,
+            self.stream() == Stream::Main,
+            self.app.cfg.borrow().layout,
+            self.restore.is_visible(),
+            self.reduced.get(),
+        ) {
             self.reduced.set(true);
             self.hd.set_label("HD → SD");
         } else if self.reduced.get() {
@@ -668,7 +888,10 @@ impl Tile {
         match error {
             Some(msg) => {
                 self.set_state(msg, true, false);
-                self.status.set_label(&format!("{} · retrying in {delay} s", app::short_error(msg)));
+                self.status.set_label(&format!(
+                    "{} · retrying in {delay} s",
+                    app::short_error(msg)
+                ));
             }
             None => self.set_state(&format!("Retrying in {delay} s"), true, false),
         }
@@ -677,8 +900,14 @@ impl Tile {
         self.request.set(req);
         glib::timeout_add_seconds_local_once(delay, move || {
             if let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) {
-                if let Some(site) = t.cam.borrow().as_ref().and_then(|cam| t.app.sites.get(&cam.site)) {
-                    site.live_restarts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(site) = t
+                    .cam
+                    .borrow()
+                    .as_ref()
+                    .and_then(|cam| t.app.sites.get(&cam.site))
+                {
+                    site.live_restarts
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 t.play_live();
             }
@@ -703,13 +932,25 @@ impl Tile {
         let cancel = tokio_util::sync::CancellationToken::new();
         *self.pending.borrow_mut() = Some(cancel.clone());
         let fetch = async move {
-            let _slot = site.stream_starts.acquire().await.map_err(|e| e.to_string())?;
+            let _slot = site
+                .stream_starts
+                .acquire()
+                .await
+                .map_err(|e| e.to_string())?;
             let u = url(site.clone()).await.map_err(|e| format!("NVR: {e}"))?;
-            site.media(u, None, false).await.map_err(|e| format!("{e:#}"))
+            site.media(u, None, false)
+                .await
+                .map_err(|e| format!("{e:#}"))
         };
         let bounded = async move {
-            cancel.run_until_cancelled(tokio::time::timeout(Duration::from_secs(60), fetch)).await
-                .ok_or_else(|| "cancelled".to_string())?.map_err(|_| "stream setup timed out".to_string())?
+            let run =
+                cancel.run_until_cancelled(tokio::time::timeout(Duration::from_secs(60), fetch));
+            match futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run)).await {
+                Ok(result) => result
+                    .ok_or_else(|| "cancelled".to_string())?
+                    .map_err(|_| "stream setup timed out".to_string())?,
+                Err(_) => Err("stream setup panicked".to_string()),
+            }
         };
         spawn_bg(bounded, move |r| {
             let Some(t) = weak.upgrade() else { return };
@@ -717,17 +958,24 @@ impl Tile {
                 return;
             }
             let media = match r {
-                Ok(m) => m,
-                Err(e) => return t.fail(&e, live),
+                Some(Ok(m)) => m,
+                Some(Err(e)) => return t.fail(&e, live),
+                None => return t.fail("stream setup stopped", live),
             };
             let weak2 = Rc::downgrade(&t);
-            let player = Player::new(&media.url, &media.creds, live, t.software.get(), move |ev| {
-                let Some(t) = weak2.upgrade() else { return };
-                if t.request.get() != req {
-                    return;
-                }
-                t.on_event(ev, live);
-            });
+            let player = Player::new(
+                &media.url,
+                &media.creds,
+                live,
+                t.software.get(),
+                move |ev| {
+                    let Some(t) = weak2.upgrade() else { return };
+                    if t.request.get() != req {
+                        return;
+                    }
+                    t.on_event(ev, live);
+                },
+            );
             match player {
                 Ok(p) => {
                     t.picture.set_paintable(Some(&p.paintable));
@@ -760,23 +1008,36 @@ impl Tile {
         let (mut seen, mut since) = (0u64, Instant::now());
         let mut first_frame = None;
         glib::timeout_add_local(Duration::from_secs(2), move || {
-            let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else { return glib::ControlFlow::Break };
-            let Some(frames) = t.player.borrow().as_ref().map(|p| p.frames()) else { return glib::ControlFlow::Break };
+            let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else {
+                return glib::ControlFlow::Break;
+            };
+            let Some(frames) = t.player.borrow().as_ref().map(|p| p.frames()) else {
+                return glib::ControlFlow::Break;
+            };
             if frames != seen {
-                if first_frame.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(20) {
+                if first_frame.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(20)
+                {
                     // Short bursts during a flapping connection should not reset backoff.
                     t.restarts.set(0);
                 }
                 (seen, since) = (frames, Instant::now());
                 return glib::ControlFlow::Continue;
             }
-            let limit = if frames == 0 { NO_FIRST_FRAME_AFTER } else { FROZEN_AFTER };
+            let limit = if frames == 0 {
+                NO_FIRST_FRAME_AFTER
+            } else {
+                FROZEN_AFTER
+            };
             if since.elapsed() < limit {
                 return glib::ControlFlow::Continue;
             }
             let cam = t.cam.borrow().clone();
             tracing::warn!(site = ?cam.as_ref().map(|c| &c.site), channel = ?cam.as_ref().map(|c| c.channel), frames, "live stream frozen, restarting");
-            let hardware = t.player.borrow().as_ref().is_some_and(Player::uses_hardware);
+            let hardware = t
+                .player
+                .borrow()
+                .as_ref()
+                .is_some_and(Player::uses_hardware);
             if hardware && !t.software.get() {
                 t.retry_software(true);
             } else {
@@ -788,13 +1049,22 @@ impl Tile {
 
     fn retry_software(self: &Rc<Self>, live: bool) {
         self.software.set(true);
-        let resume = self.wall_time().map(|v| v as i64).or(self.last_replay.get());
+        let resume = self
+            .wall_time()
+            .map(|v| v as i64)
+            .or(self.last_replay.get());
         let weak = Rc::downgrade(self);
         let req = self.request.get().wrapping_add(1);
         self.request.set(req);
         glib::idle_add_local_once(move || {
-            let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else { return };
-            if live { t.play_live(); } else if let Some(start) = resume { t.play_replay(start); }
+            let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else {
+                return;
+            };
+            if live {
+                t.play_live();
+            } else if let Some(start) = resume {
+                t.play_replay(start);
+            }
         });
     }
 
@@ -811,7 +1081,9 @@ impl Tile {
                 let weak = Rc::downgrade(self);
                 let req = self.request.get();
                 glib::timeout_add_local_once(Duration::from_millis(800), move || {
-                    let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else { return };
+                    let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else {
+                        return;
+                    };
                     if let Some(info) = t.player.borrow().as_ref().and_then(|p| p.video_info()) {
                         t.info.set_label(&info.label());
                         t.info.set_visible(true);
@@ -832,7 +1104,9 @@ impl Tile {
                     }
                 }
             }
-            Event::Buffering(p) if p < 100 => self.set_state(&format!("Buffering {p}%"), false, true),
+            Event::Buffering(p) if p < 100 => {
+                self.set_state(&format!("Buffering {p}%"), false, true)
+            }
             Event::Buffering(_) => self.set_status("", false),
             Event::HardwareFailed => self.retry_software(live),
             Event::Error(msg) => {
@@ -879,37 +1153,60 @@ impl Tile {
 
     /// Saves the frame on screen to ~/Pictures/Alibi VMS.
     fn save_snapshot(&self) {
-        let Some(cam) = self.cam.borrow().clone() else { return };
-        let Some(tex) = self.player.borrow().as_ref().and_then(|p| p.current_frame()) else {
+        let Some(cam) = self.cam.borrow().clone() else {
+            return;
+        };
+        let Some(tex) = self
+            .player
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.current_frame())
+        else {
             self.app.toast("No picture to save yet");
             return;
         };
         let when = self.wall_time().map(|t| t as i64).unwrap_or_else(now);
-        let dir = glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir).join("Alibi VMS");
-        let label = self.app.cam_label(&cam).replace(['/', '·'], "-");
-        let stamp = app::local(when).and_then(|d| d.format("%Y-%m-%d %H.%M.%S").ok()).map(|s| s.to_string()).unwrap_or_default();
+        let dir = glib::user_special_dir(glib::UserDirectory::Pictures)
+            .unwrap_or_else(glib::home_dir)
+            .join("Alibi VMS");
+        let label = crate::download::sanitize(&self.app.cam_label(&cam));
+        let stamp = app::local(when)
+            .and_then(|d| d.format("%Y-%m-%d %H.%M.%S").ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
         let path = dir.join(format!("{} {}.png", label.trim(), stamp));
         // PNG encoding of a full frame takes a while: off the main thread. The texture is immutable.
         let (p, d) = (path.clone(), dir.clone());
         let encode = async move {
             tokio::task::spawn_blocking(move || {
                 std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-                tex.save_to_png(&p).map_err(|e| e.to_string())
+                tex.save_to_png(&p).map_err(|e| e.to_string())?;
+                crate::config::restrict_file(&p);
+                Ok(())
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
         };
         let app = self.app.clone();
         spawn_bg(encode, move |r| match r {
-            Ok(()) => {
-                let toast = adw::Toast::builder().title(format!("Snapshot saved to {}", dir.display())).button_label("Open").timeout(5).build();
+            Some(Ok(())) => {
+                let toast = adw::Toast::builder()
+                    .title(format!("Snapshot saved to {}", dir.display()))
+                    .button_label("Open")
+                    .timeout(5)
+                    .build();
                 let win = app.window.clone();
                 toast.connect_button_clicked(move |_| {
-                    gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(Some(&win), gio::Cancellable::NONE, |_| {});
+                    gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+                        Some(&win),
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
                 });
                 app.toasts.add_toast(toast);
             }
-            Err(e) => app.toast(format!("Could not save snapshot: {e}")),
+            Some(Err(e)) => app.toast(format!("Could not save snapshot: {e}")),
+            None => app.toast("Could not save snapshot"),
         });
     }
 
@@ -958,7 +1255,9 @@ impl Tile {
         if hidden && !was_suspended {
             self.stop();
         } else if !hidden && active && (was_suspended || (enlarged && self.reduced.get())) {
-            if enlarged { self.reset_quality(); }
+            if enlarged {
+                self.reset_quality();
+            }
             self.play_live();
         }
     }
@@ -972,15 +1271,30 @@ impl Tile {
     }
 
     fn ptz_popover(self: &Rc<Self>, cam: &Cam) -> gtk::Popover {
-        let grid = gtk::Grid::builder().row_spacing(4).column_spacing(4).build();
+        let grid = gtk::Grid::builder()
+            .row_spacing(4)
+            .column_spacing(4)
+            .build();
         let speed = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, 9.0, 1.0);
         speed.set_value(5.0);
         speed.set_hexpand(true);
         let link = PtzLink::new(&self.app, cam);
         let layout = [
-            [Some((PtzAction::LeftUp, "↖")), Some((PtzAction::Up, "↑")), Some((PtzAction::RightUp, "↗"))],
-            [Some((PtzAction::Left, "←")), None, Some((PtzAction::Right, "→"))],
-            [Some((PtzAction::LeftDown, "↙")), Some((PtzAction::Down, "↓")), Some((PtzAction::RightDown, "↘"))],
+            [
+                Some((PtzAction::LeftUp, "↖")),
+                Some((PtzAction::Up, "↑")),
+                Some((PtzAction::RightUp, "↗")),
+            ],
+            [
+                Some((PtzAction::Left, "←")),
+                None,
+                Some((PtzAction::Right, "→")),
+            ],
+            [
+                Some((PtzAction::LeftDown, "↙")),
+                Some((PtzAction::Down, "↓")),
+                Some((PtzAction::RightDown, "↘")),
+            ],
         ];
         for (r, row) in layout.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
@@ -997,19 +1311,39 @@ impl Tile {
             }
         }
         let side = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        for (action, label) in [(PtzAction::ZoomIn, "Zoom +"), (PtzAction::ZoomOut, "Zoom −"), (PtzAction::FocusNear, "Focus near"), (PtzAction::FocusFar, "Focus far")] {
+        for (action, label) in [
+            (PtzAction::ZoomIn, "Zoom +"),
+            (PtzAction::ZoomOut, "Zoom −"),
+            (PtzAction::FocusNear, "Focus near"),
+            (PtzAction::FocusFar, "Focus far"),
+        ] {
             side.append(&ptz_button(&link, action, label, &speed));
         }
         let presets = gtk::DropDown::from_strings(&["Presets…"]);
         let preset_ids: Rc<RefCell<Vec<u32>>> = Rc::default();
         {
-            let (site_id, ch, presets, ids) = (cam.site.clone(), cam.channel, presets.clone(), preset_ids.clone());
+            let (site_id, ch, presets, ids) = (
+                cam.site.clone(),
+                cam.channel,
+                presets.clone(),
+                preset_ids.clone(),
+            );
             let app = self.app.clone();
+            let generation = app.sites.generation();
             if let Some(site) = app.sites.get(&site_id) {
                 spawn_bg(async move { site.client.ptz_presets(ch).await }, move |r| {
-                    if let Ok(list) = r {
+                    if app.sites.generation() != generation {
+                        return;
+                    }
+                    if let Some(Ok(list)) = r {
                         let mut names = vec!["Presets…".to_string()];
-                        names.extend(list.iter().map(|p| if p.name.is_empty() { format!("Preset {}", p.id) } else { p.name.clone() }));
+                        names.extend(list.iter().map(|p| {
+                            if p.name.is_empty() {
+                                format!("Preset {}", p.id)
+                            } else {
+                                p.name.clone()
+                            }
+                        }));
                         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                         presets.set_model(Some(&gtk::StringList::new(&refs)));
                         *ids.borrow_mut() = list.iter().map(|p| p.id).collect();
@@ -1024,13 +1358,23 @@ impl Tile {
                 if i == 0 {
                     return;
                 }
-                if let (Some(id), Some(site)) = (ids.borrow().get(i - 1).copied(), app.sites.get(&cam.site)) {
-                    let (app2, ch) = (app.clone(), cam.channel);
-                    spawn_bg(async move { site.client.ptz_goto_preset(ch, id).await }, move |r| {
-                        if let Err(e) = r {
-                            app2.toast(format!("Preset failed: {e}"));
-                        }
-                    });
+                if let (Some(id), Some(site)) =
+                    (ids.borrow().get(i - 1).copied(), app.sites.get(&cam.site))
+                {
+                    let (app2, ch, generation) = (app.clone(), cam.channel, app.sites.generation());
+                    spawn_bg(
+                        async move { site.client.ptz_goto_preset(ch, id).await },
+                        move |r| {
+                            if app2.sites.generation() != generation {
+                                return;
+                            }
+                            match r {
+                                Some(Err(e)) => app2.toast(format!("Preset failed: {e}")),
+                                None => app2.toast("Preset failed"),
+                                Some(Ok(())) => {}
+                            }
+                        },
+                    );
                 }
                 d.set_selected(0);
             });
@@ -1057,11 +1401,18 @@ impl Tile {
 }
 
 /// A button that moves while held and stops on release.
-fn ptz_button(link: &Rc<PtzLink>, action: PtzAction, label: &str, speed: &gtk::Scale) -> gtk::Button {
+fn ptz_button(
+    link: &Rc<PtzLink>,
+    action: PtzAction,
+    label: &str,
+    speed: &gtk::Scale,
+) -> gtk::Button {
     let b = gtk::Button::with_label(label);
     // Ahead of the button's own click gesture, which would otherwise claim the press and leave
     // this one without its release.
-    let press = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    let press = gtk::GestureClick::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
     {
         let (link, speed, b) = (link.clone(), speed.clone(), b.downgrade());
         press.connect_pressed(move |g, _, _, _| {
@@ -1074,14 +1425,18 @@ fn ptz_button(link: &Rc<PtzLink>, action: PtzAction, label: &str, speed: &gtk::S
     {
         let (link, b) = (link.clone(), b.downgrade());
         press.connect_released(move |_, _, _, _| {
-            if let Some(b) = b.upgrade() { b.unset_state_flags(gtk::StateFlags::ACTIVE); }
+            if let Some(b) = b.upgrade() {
+                b.unset_state_flags(gtk::StateFlags::ACTIVE);
+            }
             link.release();
         });
     }
     {
         let (link, b) = (link.clone(), b.downgrade());
         press.connect_cancel(move |_, _| {
-            if let Some(b) = b.upgrade() { b.unset_state_flags(gtk::StateFlags::ACTIVE); }
+            if let Some(b) = b.upgrade() {
+                b.unset_state_flags(gtk::StateFlags::ACTIVE);
+            }
             link.release();
         });
     }
@@ -1115,7 +1470,8 @@ impl Drop for PtzLink {
 
 impl PtzLink {
     fn new(app: &Rc<App>, cam: &Cam) -> Rc<Self> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(std::sync::Arc<crate::sites::Site>, PtzCmd)>();
+        let (tx, mut rx) =
+            tokio::sync::mpsc::unbounded_channel::<(std::sync::Arc<crate::sites::Site>, PtzCmd)>();
         let (err_tx, mut err_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let ch = cam.channel;
         app::rt().spawn(async move {
@@ -1147,7 +1503,13 @@ impl PtzLink {
                 app2.toast(format!("PTZ: {e}"));
             }
         });
-        Rc::new(Self { app: app.clone(), cam: cam.clone(), tx, moving: Cell::default(), last: Cell::default() })
+        Rc::new(Self {
+            app: app.clone(),
+            cam: cam.clone(),
+            tx,
+            moving: Cell::default(),
+            last: Cell::default(),
+        })
     }
 
     fn send(&self, cmd: PtzCmd) {

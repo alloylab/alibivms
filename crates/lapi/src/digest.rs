@@ -25,16 +25,35 @@ pub fn ha1_in_realm(user: &str, realm: &str, password: &str) -> String {
 
 /// Builds the `Authorization` header value for one request. `uri` is path plus query; `realm`
 /// must be the one `ha1` was computed for.
-pub fn authorization(user: &str, ha1: &str, realm: &str, nonce: &str, method: &str, uri: &str) -> String {
+pub fn authorization(
+    user: &str,
+    ha1: &str,
+    realm: &str,
+    nonce: &str,
+    method: &str,
+    uri: &str,
+) -> String {
     let cnonce = rand::random::<u32>().to_string();
     authorization_with_cnonce(user, ha1, realm, nonce, method, uri, &cnonce)
 }
 
-fn authorization_with_cnonce(user: &str, ha1: &str, realm: &str, nonce: &str, method: &str, uri: &str, cnonce: &str) -> String {
+fn authorization_with_cnonce(
+    user: &str,
+    ha1: &str,
+    realm: &str,
+    nonce: &str,
+    method: &str,
+    uri: &str,
+    cnonce: &str,
+) -> String {
     let ha2 = hex_md5(&format!("{method}:{uri}"));
     let response = hex_md5(&format!("{ha1}:{nonce}:{NC}:{cnonce}:{QOP}:{ha2}"));
     format!(
-        r#"Digest username="{user}",realm="{realm}",qop="{QOP}", nonce="{nonce}",algorithm="MD5",cnonce="{cnonce}",nc="{NC}",uri="{uri}",response="{response}""#
+        r#"Digest username="{}",realm="{}",qop="{QOP}", nonce="{}",algorithm="MD5",cnonce="{cnonce}",nc="{NC}",uri="{}",response="{response}""#,
+        digest_token(user),
+        digest_token(realm),
+        digest_token(nonce),
+        digest_token(uri),
     )
 }
 
@@ -50,6 +69,19 @@ fn parse_field(www_authenticate: &str, key: &str) -> Option<String> {
         .filter_map(|kv| kv.split_once('='))
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
         .map(|(_, v)| v.trim().trim_matches('"').to_string())
+        .filter(|v| safe_digest_token(v))
+}
+
+/// Header fields are interpolated into quoted digest values. Quotes, CR and LF would break out.
+fn safe_digest_token(value: &str) -> bool {
+    !value.is_empty() && !value.bytes().any(|b| b == b'"' || b == b'\r' || b == b'\n')
+}
+
+fn digest_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| *c != '"' && *c != '\r' && *c != '\n')
+        .collect()
 }
 
 /// Pulls `nonce` out of a `WWW-Authenticate` header.
@@ -71,7 +103,15 @@ mod tests {
         // Values computed with the NVR's own hex_md5 formula.
         let ha1 = ha1("admin", "secret");
         assert_eq!(ha1, hex_md5("admin:NVRDVR:secret"));
-        let h = authorization_with_cnonce("admin", &ha1, REALM, "123456", "GET", "/LAPI/V1.0/System/DeviceInfo", "42");
+        let h = authorization_with_cnonce(
+            "admin",
+            &ha1,
+            REALM,
+            "123456",
+            "GET",
+            "/LAPI/V1.0/System/DeviceInfo",
+            "42",
+        );
         let ha2 = hex_md5("GET:/LAPI/V1.0/System/DeviceInfo");
         let expect = hex_md5(&format!("{ha1}:123456:00000001:42:auth:{ha2}"));
         assert!(h.contains(&format!(r#"response="{expect}""#)), "{h}");
@@ -97,7 +137,10 @@ mod tests {
     fn realm_parsing() {
         let h = r#"Digest realm="NVRDVR",qop="auth",algorithm="MD5",nonce="1993823051",opaque="x""#;
         assert_eq!(parse_realm(h).as_deref(), Some("NVRDVR"));
-        assert_eq!(parse_realm(r#"Digest nonce="1", realm=Custom"#).as_deref(), Some("Custom"));
+        assert_eq!(
+            parse_realm(r#"Digest nonce="1", realm=Custom"#).as_deref(),
+            Some("Custom")
+        );
         assert_eq!(parse_realm(r#"Digest nonce="1", realm="""#), None);
         assert_eq!(parse_realm(r#"Digest nonce="1""#), None);
     }

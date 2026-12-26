@@ -28,6 +28,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.1.7" date="2026-12-26">
+      <description>
+        <p>Clip downloads keep the local proxy token out of ffmpeg’s command line. Live and thumbnail streams stay on the configured NVR. Settings stay encrypted, and playback resumes at the last play head.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-11-05">
       <description>
         <p>Cameras removed from an NVR no longer show up as offline cameras. The AppImage now reports its version to launchers such as Gear Lever.</p>

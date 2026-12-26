@@ -9,11 +9,25 @@ pub(crate) fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
     // SAFETY: both paths are NUL-terminated and live through the call.
     let result = unsafe {
         #[cfg(target_os = "linux")]
-        { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) }
+        {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        }
         #[cfg(target_os = "macos")]
-        { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) }
+        {
+            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL)
+        }
     };
-    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(windows)]
@@ -22,8 +36,14 @@ pub(crate) fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let (from, to) = (wide(src), wide(dst));
     // SAFETY: both buffers remain valid through the call. No replace or copy flags.
-    let result = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
-    if result != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    let result = unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
+    };
+    if result != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

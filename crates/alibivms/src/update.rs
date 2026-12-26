@@ -29,21 +29,36 @@ pub async fn check() -> anyhow::Result<Option<Release>> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("alibivms/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(3))
         .build()?;
-    let latest: Latest = client
+    let resp = client
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await?
         .error_for_status()
-        .context("asking GitHub for the latest release")?
-        .json()
-        .await?;
+        .context("asking GitHub for the latest release")?;
+    anyhow::ensure!(
+        resp.url().host_str() == Some("api.github.com"),
+        "GitHub release check left api.github.com"
+    );
+    let bytes = resp.bytes().await?;
+    anyhow::ensure!(
+        bytes.len() <= 1024 * 1024,
+        "GitHub release response is too large"
+    );
+    let latest: Latest = serde_json::from_slice(&bytes)?;
     let version = latest.tag_name.trim_start_matches('v').to_string();
     if !latest.html_url.starts_with(RELEASES) {
         anyhow::bail!("release page {} is not under {RELEASES}", latest.html_url);
     }
-    Ok(is_newer(&version, env!("CARGO_PKG_VERSION")).then_some(Release { version, url: latest.html_url }))
+    Ok(
+        is_newer(&version, env!("CARGO_PKG_VERSION")).then_some(Release {
+            version,
+            url: latest.html_url,
+        }),
+    )
 }
 
 /// Compares `major.minor.patch`, ignoring any `-pre` or `+build` suffix. Unparsable versions
@@ -52,7 +67,11 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     fn parse(v: &str) -> Option<(u64, u64, u64)> {
         let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
         let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-        let v = (it.next()??, it.next().unwrap_or(Some(0))?, it.next().unwrap_or(Some(0))?);
+        let v = (
+            it.next()??,
+            it.next().unwrap_or(Some(0))?,
+            it.next().unwrap_or(Some(0))?,
+        );
         it.next().is_none().then_some(v)
     }
     matches!((parse(candidate), parse(current)), (Some(a), Some(b)) if a > b)

@@ -15,8 +15,11 @@ finish-args:
   - --socket=fallback-x11
   - --socket=pulseaudio
   - --device=dri
-  # Default folder for downloaded clips.
+  # Default folder for downloaded clips, and snapshots saved under Pictures.
   - --filesystem=xdg-videos
+  - --filesystem=xdg-pictures
+  # System keyring, so settings are not sealed with the local fallback key.
+  - --talk-name=org.freedesktop.secrets
 modules:
   # The ffmpeg command-line tool for clip download (the runtime ships the libraries but not
   # the tool). Static, so it never shadows the runtime's libav* used by gst-libav.

@@ -5,16 +5,25 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "use scripts/full-app-soak.py to provide an isolated profile, display and recorder"]
 fn full_application_soak() {
-    let root = std::path::PathBuf::from(std::env::var_os("ALIBI_TEST_PROFILE").expect("use the soak runner"));
+    let root = std::path::PathBuf::from(
+        std::env::var_os("ALIBI_TEST_PROFILE").expect("use the soak runner"),
+    );
     assert_eq!(crate::config::config_dir(), root.join("config/alibivms"));
     assert_eq!(crate::config::data_dir(), root.join("data/alibivms"));
-    let limit = Duration::from_secs(std::env::var("ALIBI_TEST_SECONDS").unwrap().parse().unwrap());
+    let limit = Duration::from_secs(
+        std::env::var("ALIBI_TEST_SECONDS")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     gst::init().unwrap();
     gstgtk4::plugin_register_static().unwrap();
     crate::video::tune_decoders();
     crate::app::rt();
-    let application = adw::Application::builder().application_id("io.github.alloylab.alibivms.Soak")
-        .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let application = adw::Application::builder()
+        .application_id("io.github.alloylab.alibivms.Soak")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     let success = Rc::new(Cell::new(false));
     let passed = success.clone();
     application.connect_activate(move |application| {

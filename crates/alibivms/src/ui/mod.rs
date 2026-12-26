@@ -9,8 +9,8 @@ pub mod sidebar;
 pub mod sites_dialog;
 pub mod tile;
 pub mod walls;
-pub mod zoom;
 pub mod window;
+pub mod zoom;
 
 use std::rc::Rc;
 
@@ -44,9 +44,23 @@ pub fn weak_fn<T: 'static>(owner: &Rc<T>, f: impl Fn(&Rc<T>) + 'static) -> Box<d
 /// A small "?" button whose popover lists how a view is used, instead of a hint line that gets
 /// cut off on narrow windows.
 pub fn tips_button(tips: &[&str]) -> gtk::MenuButton {
-    let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(10).margin_bottom(10).margin_start(12).margin_end(12).build();
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
     for t in tips {
-        body.append(&gtk::Label::builder().label(format!("• {t}")).xalign(0.0).wrap(true).max_width_chars(48).build());
+        body.append(
+            &gtk::Label::builder()
+                .label(format!("• {t}"))
+                .xalign(0.0)
+                .wrap(true)
+                .max_width_chars(48)
+                .build(),
+        );
     }
     gtk::MenuButton::builder()
         .icon_name("help-about-symbolic")

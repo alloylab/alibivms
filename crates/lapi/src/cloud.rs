@@ -67,7 +67,7 @@ impl Account {
     /// `password_hash` is [`password_hash`] of the password; `hard_id` is any id that stays the same
     /// for this installation.
     pub fn new(login_name: &str, password_hash: &str, hard_id: &str) -> Result<Self> {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(8)).build()?;
+        let http = crate::http_client(Duration::from_secs(20), Duration::from_secs(8))?;
         Ok(Self {
             http,
             login_name: login_name.to_string(),
@@ -83,7 +83,13 @@ impl Account {
 
     /// One POST, with the HTTP status alongside the decoded envelope. A 401/403 whose body is not
     /// an envelope is reported as one with that status as its code, so callers see the refusal.
-    async fn raw(&self, base: &str, path: &str, token: Option<&str>, body: &Value) -> Result<(StatusCode, Envelope)> {
+    async fn raw(
+        &self,
+        base: &str,
+        path: &str,
+        token: Option<&str>,
+        body: &Value,
+    ) -> Result<(StatusCode, Envelope)> {
         let url = format!("{base}{path}");
         let mut req = self.http.post(&url).json(body);
         if let Some(t) = token {
@@ -91,11 +97,20 @@ impl Account {
         }
         let resp = req.send().await?;
         let status = resp.status();
-        let text = resp.text().await?;
+        let text = crate::read_text(resp, &url).await?;
         let env = match serde_json::from_str(&text) {
             Ok(e) => e,
-            Err(_) if http_refused(status) => Envelope { code: status.as_u16().into(), message: format!("HTTP {status}"), data: Value::Null },
-            Err(e) => return Err(Error::Decode { url, detail: format!("HTTP {status}: {e}") }),
+            Err(_) if http_refused(status) => Envelope {
+                code: status.as_u16().into(),
+                message: format!("HTTP {status}"),
+                data: Value::Null,
+            },
+            Err(e) => {
+                return Err(Error::Decode {
+                    url,
+                    detail: format!("HTTP {status}: {e}"),
+                });
+            }
         };
         Ok((status, env))
     }
@@ -121,10 +136,20 @@ impl Account {
     /// The sign-in exchange, with the session lock already held.
     async fn sign_in(&self, guard: &mut Option<Session>) -> Result<()> {
         *guard = None;
-        let (_, found) = self.raw(DEFAULT_SERVER, "/openapi/user/account/server/getbyloginname", None, &json!({ "loginName": self.login_name })).await?;
-        let base = match found.data["serverAddress"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(a) if a.contains("://") => a.trim_end_matches('/').to_string(),
-            Some(a) => format!("https://{}", a.trim_end_matches('/')),
+        let (_, found) = self
+            .raw(
+                DEFAULT_SERVER,
+                "/openapi/user/account/server/getbyloginname",
+                None,
+                &json!({ "loginName": self.login_name }),
+            )
+            .await?;
+        let base = match found.data["serverAddress"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(a) => cloud_https_base(a)?,
             None if found.code == OK => DEFAULT_SERVER.to_string(),
             None => return Err(Error::Login(cloud_message(found.code, &found.message))),
         };
@@ -135,19 +160,31 @@ impl Account {
             "passwordVersion": 1,
             "clientName": "ucs-bs",
             "hardId": self.hard_id,
-            "platform": "X11; Linux x86_64",
+            "platform": cloud_platform(),
         });
-        let (_, r) = self.raw(&base, "/openapi/user/account/token/get", None, &body).await?;
+        let (_, r) = self
+            .raw(&base, "/openapi/user/account/token/get", None, &body)
+            .await?;
         if r.code != OK {
             return Err(Error::Login(cloud_message(r.code, &r.message)));
         }
         let Some(token) = r.data["accessToken"].as_str().filter(|t| !t.is_empty()) else {
             // Two-step verification and captcha challenges come back without a token.
-            let keys: Vec<&str> = r.data.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
-            return Err(Error::Login(format!("Star4Live asked for an extra sign-in step this app cannot do yet ({})", keys.join(", "))));
+            let keys: Vec<&str> = r
+                .data
+                .as_object()
+                .map(|o| o.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            return Err(Error::Login(format!(
+                "Star4Live asked for an extra sign-in step this app cannot do yet ({})",
+                keys.join(", ")
+            )));
         };
         tracing::info!(account = %self.login_name, %base, "Star4Live sign-in ok");
-        *guard = Some(Session { base, token: token.to_string() });
+        *guard = Some(Session {
+            base,
+            token: token.to_string(),
+        });
         Ok(())
     }
 
@@ -157,7 +194,9 @@ impl Account {
         if guard.is_none() {
             self.sign_in(&mut guard).await?;
         }
-        let s = guard.as_ref().ok_or_else(|| Error::Login("not signed in".into()))?;
+        let s = guard
+            .as_ref()
+            .ok_or_else(|| Error::Login("not signed in".into()))?;
         Ok((s.base.clone(), s.token.clone()))
     }
 
@@ -177,13 +216,20 @@ impl Account {
                 self.relogin(&token).await?;
                 continue;
             }
-            return Err(Error::Status { url: path.into(), code: r.code, text: r.message });
+            return Err(Error::Status {
+                url: path.into(),
+                code: r.code,
+                text: r.message,
+            });
         }
     }
 
     async fn call_as<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T> {
         let v = self.call_raw(path, body).await?;
-        serde_json::from_value(v).map_err(|e| Error::Decode { url: path.into(), detail: e.to_string() })
+        serde_json::from_value(v).map_err(|e| Error::Decode {
+            url: path.into(),
+            detail: e.to_string(),
+        })
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>> {
@@ -210,10 +256,19 @@ impl Account {
         const PAGE: usize = 50;
         let mut out = Vec::new();
         for page in 1.. {
-            let p: Page = self.call_as("/openapi/device/list", &json!({ "pageNo": page, "pageSize": PAGE })).await?;
+            let p: Page = self
+                .call_as(
+                    "/openapi/device/list",
+                    &json!({ "pageNo": page, "pageSize": PAGE }),
+                )
+                .await?;
             let n = p.list.len();
             out.extend(p.list.into_iter().map(|d| Device {
-                name: if d.device_name.is_empty() { d.device_serial.clone() } else { d.device_name },
+                name: if d.device_name.is_empty() {
+                    d.device_serial.clone()
+                } else {
+                    d.device_name
+                },
                 serial: d.device_serial,
                 model: d.device_model,
                 firmware: d.device_version,
@@ -255,13 +310,19 @@ impl Account {
         let mut start = 0;
         loop {
             let body = json!({ "deviceSerial": serial, "queryType": BOUND_CHANNELS, "pageStart": start, "pageSize": PAGE });
-            let p: Page = self.call_as("/openapi/inner/device/channel/list", &body).await?;
+            let p: Page = self
+                .call_as("/openapi/inner/device/channel/list", &body)
+                .await?;
             let n = p.channel_list.len();
             for c in &p.channel_list {
                 tracing::debug!(serial, channel = c.channel_no, channel_type = %c.channel_type, "Star4Live channel");
             }
             out.extend(p.channel_list.into_iter().map(|c| CloudChannel {
-                name: if c.channel_name.is_empty() { format!("Channel {}", c.channel_no) } else { c.channel_name },
+                name: if c.channel_name.is_empty() {
+                    format!("Channel {}", c.channel_no)
+                } else {
+                    c.channel_name
+                },
                 number: c.channel_no,
                 online: c.status == 1,
             }));
@@ -276,7 +337,13 @@ impl Account {
     }
 
     /// Sends one LAPI request to the device and returns its `Response` object.
-    pub async fn lapi(&self, serial: &str, method: &str, uri: &str, body: Option<&Value>) -> Result<Value> {
+    pub async fn lapi(
+        &self,
+        serial: &str,
+        method: &str,
+        uri: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let mut request = json!({ "RequestURL": uri, "Method": method });
         if let Some(b) = body {
             // Not yet verified: the portal's own calls seen so far were all GETs.
@@ -289,8 +356,16 @@ impl Account {
         let mut attempt = 1;
         let d = loop {
             match self.invoke(serial, uri, &body).await {
-                Err(Error::Status { code, .. }) if tunnel_failed(code) && attempt < TUNNEL_ATTEMPTS => {
-                    tracing::debug!(serial, uri, code, attempt, "Star4Live tunnel failed, retrying");
+                Err(Error::Status { code, .. })
+                    if tunnel_failed(code) && attempt < TUNNEL_ATTEMPTS =>
+                {
+                    tracing::debug!(
+                        serial,
+                        uri,
+                        code,
+                        attempt,
+                        "Star4Live tunnel failed, retrying"
+                    );
                     tokio::time::sleep(Duration::from_millis(750 * attempt as u64)).await;
                     attempt += 1;
                 }
@@ -300,7 +375,10 @@ impl Account {
         let resp = &d["response"];
         // Some firmware returns the LAPI response as a JSON string.
         let resp = match resp {
-            Value::String(s) => serde_json::from_str(s).map_err(|e| Error::Decode { url: uri.into(), detail: e.to_string() })?,
+            Value::String(s) => serde_json::from_str(s).map_err(|e| Error::Decode {
+                url: uri.into(),
+                detail: e.to_string(),
+            })?,
             v => v.clone(),
         };
         tracing::debug!(serial, uri, response = %resp, "Star4Live LAPI response");
@@ -312,37 +390,96 @@ impl Account {
 
     /// One `lapi/invoke`, falling back to the P2P tunnel like the portal does.
     async fn invoke(&self, serial: &str, uri: &str, body: &Value) -> Result<Value> {
-        Ok(match self.call_raw("/openapi/device/lapi/invoke", body).await {
-            Ok(d) => d,
-            // The portal falls back to the P2P tunnel with the same body. Not worth it when the
-            // service said the request itself is bad: the fallback would fail the same way and
-            // its error would hide the real one.
-            Err(first @ Error::Status { code, .. }) if p2p_fallback_worthwhile(code) => match self.call_raw("/openapi/prm/device/p2p/invoke", body).await {
+        Ok(
+            match self.call_raw("/openapi/device/lapi/invoke", body).await {
                 Ok(d) => d,
-                Err(e) => {
-                    tracing::debug!(serial, uri, error = %e, "Star4Live P2P fallback failed too");
-                    return Err(first);
+                // The portal falls back to the P2P tunnel with the same body. Not worth it when the
+                // service said the request itself is bad: the fallback would fail the same way and
+                // its error would hide the real one.
+                Err(first @ Error::Status { code, .. }) if p2p_fallback_worthwhile(code) => {
+                    match self.call_raw("/openapi/prm/device/p2p/invoke", body).await {
+                        Ok(d) => d,
+                        Err(e) => {
+                            tracing::debug!(serial, uri, error = %e, "Star4Live P2P fallback failed too");
+                            return Err(first);
+                        }
+                    }
                 }
+                Err(e) => return Err(e),
             },
-            Err(e) => return Err(e),
-        })
+        )
     }
 
     /// A fresh `https://<relay>/<session>?<query>` URL for one video connection.
     pub async fn relay_url(&self, serial: &str) -> Result<String> {
-        let d = self.call_raw("/openapi/device/p2p/url/get", &json!({ "deviceSerial": serial, "connectionProtocol": 2 })).await?;
-        d["url"].as_str().map(str::to_string).ok_or_else(|| Error::Decode { url: "p2p/url/get".into(), detail: "no url".into() })
+        let d = self
+            .call_raw(
+                "/openapi/device/p2p/url/get",
+                &json!({ "deviceSerial": serial, "connectionProtocol": 2 }),
+            )
+            .await?;
+        let url = d["url"].as_str().ok_or_else(|| Error::Decode {
+            url: "p2p/url/get".into(),
+            detail: "no url".into(),
+        })?;
+        cloud_https_base(url)?;
+        Ok(url.to_string())
     }
 
     /// The device's current one-time password for user `admin`. It rotates every few minutes.
     pub async fn dynamic_password(&self, serial: &str) -> Result<String> {
-        let d = self.call_raw("/openapi/device/network/nat/list", &json!({ "deviceSerialList": [serial] })).await?;
+        let d = self
+            .call_raw(
+                "/openapi/device/network/nat/list",
+                &json!({ "deviceSerialList": [serial] }),
+            )
+            .await?;
         d["deviceList"][0]["dynamicPasswordNew"]
             .as_str()
             .filter(|p| !p.is_empty())
             .map(str::to_string)
-            .ok_or_else(|| Error::Decode { url: "network/nat/list".into(), detail: "no dynamic password".into() })
+            .ok_or_else(|| Error::Decode {
+                url: "network/nat/list".into(),
+                detail: "no dynamic password".into(),
+            })
     }
+}
+
+/// Accepts only HTTPS URLs on Star4Live or the EZCloud relay domains the portal uses.
+fn cloud_https_base(value: &str) -> Result<String> {
+    let raw = if value.contains("://") {
+        value.trim_end_matches('/').to_string()
+    } else {
+        format!("https://{}", value.trim_end_matches('/'))
+    };
+    let url =
+        url::Url::parse(&raw).map_err(|e| Error::Login(format!("bad Star4Live address: {e}")))?;
+    if url.scheme() != "https" {
+        return Err(Error::Login("Star4Live address must use https".into()));
+    }
+    let host = url.host_str().unwrap_or_default();
+    if !allowed_cloud_host(host) {
+        return Err(Error::Login(format!(
+            "Star4Live address {host} is not a known cloud host"
+        )));
+    }
+    Ok(raw)
+}
+
+fn allowed_cloud_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    ["star4live.com", "ezforview.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn cloud_platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "Macintosh",
+        "windows" => "Windows",
+        _ => "X11; Linux",
+    };
+    format!("{os} {}", std::env::consts::ARCH)
 }
 
 /// HTTP statuses that mean the access token was refused, whatever the body says.
@@ -385,10 +522,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cloud_hosts_must_be_https_and_known() {
+        assert!(cloud_https_base("os.star4live.com").is_ok());
+        assert!(cloud_https_base("https://turn-noplugin-os.ezforview.com/session").is_ok());
+        assert!(cloud_https_base("http://os.star4live.com").is_err());
+        assert!(cloud_https_base("https://evil.example").is_err());
+    }
+
+    #[test]
     fn password_hash_matches_portal() {
         let m = format!("{:x}", md5::compute("secret"));
         assert_eq!(m, "5ebe2294ecd0e0f08eab7690d2a6ee69");
-        assert_eq!(password_hash("secret"), format!("{:x}", md5::compute(format!("{m}5ebe2294"))));
+        assert_eq!(
+            password_hash("secret"),
+            format!("{:x}", md5::compute(format!("{m}5ebe2294")))
+        );
     }
 
     #[test]

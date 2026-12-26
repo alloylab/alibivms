@@ -16,7 +16,10 @@ use crate::{
     download::Downloads,
     sites::Sites,
     thumbnails::Thumbnails,
-    ui::{alerts::Alerts, downloads::DownloadsView, live::LiveView, playback::PlaybackView, sidebar::Sidebar, sites_dialog},
+    ui::{
+        alerts::Alerts, downloads::DownloadsView, live::LiveView, playback::PlaybackView,
+        sidebar::Sidebar, sites_dialog,
+    },
 };
 
 pub const APP_ID: &str = "io.github.alloylab.alibivms";
@@ -27,7 +30,9 @@ pub const DISCLAIMER: &str = "Alibi VMS is an independent project. It is not mad
 /// added to the icon theme's search path.
 fn install_icon(display: &gtk::gdk::Display) {
     let root = config::data_dir().join("icons");
-    let path = root.join("hicolor/scalable/apps").join(format!("{APP_ID}.svg"));
+    let path = root
+        .join("hicolor/scalable/apps")
+        .join(format!("{APP_ID}.svg"));
     let svg = include_bytes!("../../data/io.github.alloylab.alibivms.svg");
     if std::fs::read(&path).ok().as_deref() != Some(&svg[..]) {
         let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -43,7 +48,11 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(include_str!("style.css"));
     let display = gtk::gdk::Display::default().unwrap();
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
     install_icon(&display);
 
     let (cfg, load_warning) = Config::load()?;
@@ -54,35 +63,81 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     }
     let downloads = {
         let _rt = rt().enter();
-        Downloads::new(config::data_dir().join("tmp"), crate::download::ffmpeg_path())?
+        Downloads::new(
+            config::data_dir().join("tmp"),
+            crate::download::ffmpeg_path(),
+        )?
     };
 
     let stack = adw::ViewStack::new();
-    let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build();
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&stack)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .build();
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
-    let toggle = gtk::ToggleButton::builder().icon_name("sidebar-show-symbolic").tooltip_text("Cameras").active(true).build();
+    let toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Cameras")
+        .active(true)
+        .build();
     header.pack_start(&toggle);
     let menu = gtk::gio::Menu::new();
     menu.append(Some("Sites and settings…"), Some("app.sites"));
     menu.append(Some("About Alibi VMS"), Some("app.about"));
-    header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).build());
-    let fullscreen = gtk::Button::builder().icon_name("view-fullscreen-symbolic").tooltip_text("Full screen (F11)").action_name("win.fullscreen").build();
+    header.pack_end(
+        &gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .build(),
+    );
+    let fullscreen = gtk::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text("Full screen (F11)")
+        .action_name("win.fullscreen")
+        .build();
     header.pack_end(&fullscreen);
-    let reload = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Reconnect all cameras (F5)").action_name("win.reload").build();
+    let reload = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("Reconnect all cameras (F5)")
+        .action_name("win.reload")
+        .build();
     header.pack_end(&reload);
-    let update = gtk::Button::builder().icon_name("software-update-available-symbolic").action_name("app.update").css_classes(["accent"]).visible(false).build();
+    let update = gtk::Button::builder()
+        .icon_name("software-update-available-symbolic")
+        .action_name("app.update")
+        .css_classes(["accent"])
+        .visible(false)
+        .build();
     header.pack_end(&update);
 
-    let split = adw::OverlaySplitView::builder().content(&stack).min_sidebar_width(240.0).max_sidebar_width(320.0).build();
-    toggle.bind_property("active", &split, "show-sidebar").bidirectional().sync_create().build();
+    let split = adw::OverlaySplitView::builder()
+        .content(&stack)
+        .min_sidebar_width(240.0)
+        .max_sidebar_width(320.0)
+        .build();
+    toggle
+        .bind_property("active", &split, "show-sidebar")
+        .bidirectional()
+        .sync_create()
+        .build();
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&split));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&toasts));
 
-    let window = adw::ApplicationWindow::builder().application(application).title("Alibi VMS").default_width(1400).default_height(900).content(&toolbar).build();
-    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 800.0, adw::LengthUnit::Sp));
+    let window = adw::ApplicationWindow::builder()
+        .application(application)
+        .title("Alibi VMS")
+        .default_width(1400)
+        .default_height(900)
+        .content(&toolbar)
+        .build();
+    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        800.0,
+        adw::LengthUnit::Sp,
+    ));
     breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(breakpoint);
 
@@ -112,8 +167,18 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     let playback = PlaybackView::new(&app);
     let dl = DownloadsView::new(&app);
     stack.add_titled_with_icon(&live.root, Some("live"), "Live", "camera-video-symbolic");
-    stack.add_titled_with_icon(&playback.root, Some("playback"), "Playback", "media-playback-start-symbolic");
-    let dl_page = stack.add_titled_with_icon(&dl.root, Some("downloads"), "Downloads", "folder-download-symbolic");
+    stack.add_titled_with_icon(
+        &playback.root,
+        Some("playback"),
+        "Playback",
+        "media-playback-start-symbolic",
+    );
+    let dl_page = stack.add_titled_with_icon(
+        &dl.root,
+        Some("downloads"),
+        "Downloads",
+        "folder-download-symbolic",
+    );
     *app.sidebar.borrow_mut() = Some(sidebar);
     *app.live.borrow_mut() = Some(live.clone());
     *app.playback.borrow_mut() = Some(playback.clone());
@@ -126,15 +191,20 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     // Only the visible view streams video.
     let (a, r) = (app.clone(), reload.clone());
     stack.connect_visible_child_name_notify(move |s| {
-        let v = s.visible_child_name().map(|n| n.to_string()).unwrap_or_default();
+        let v = s
+            .visible_child_name()
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         r.set_visible(v != "downloads");
-        if v == "downloads" && let Some(d) = a.downloads_view.borrow().as_ref() {
+        if v == "downloads"
+            && let Some(d) = a.downloads_view.borrow().as_ref()
+        {
             d.refresh();
         }
         if let Some(l) = a.live.borrow().clone() {
             l.set_active(v == "live");
         }
-        if let Some(p) = a.playback.borrow().as_ref() {
+        if let Some(p) = a.playback.borrow().clone() {
             p.set_active(v == "playback");
         }
         if let Some(sb) = a.sidebar.borrow().as_ref() {
@@ -145,7 +215,12 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     // Badge on the Downloads tab while clips are being pulled.
     let a = app.clone();
     glib::timeout_add_local(Duration::from_secs(1), move || {
-        let n = a.downloads_view.borrow().as_ref().map(|d| d.active_count()).unwrap_or(0);
+        let n = a
+            .downloads_view
+            .borrow()
+            .as_ref()
+            .map(|d| d.active_count())
+            .unwrap_or(0);
         dl_page.set_needs_attention(n > 0);
         dl_page.set_badge_number(n as u32);
         glib::ControlFlow::Continue
@@ -174,7 +249,11 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     let fs = gtk::gio::SimpleAction::new("fullscreen", None);
     let w = app.window.clone();
     fs.connect_activate(move |_, _| {
-        if w.is_fullscreen() { w.unfullscreen() } else { w.fullscreen() }
+        if w.is_fullscreen() {
+            w.unfullscreen()
+        } else {
+            w.fullscreen()
+        }
     });
     app.window.add_action(&fs);
     application.set_accels_for_action("win.fullscreen", &["F11"]);
@@ -193,8 +272,12 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
             if sp.width() == 0 {
                 let split = sp.clone();
                 w.add_tick_callback(move |window, _| {
-                    if !window.is_fullscreen() { return glib::ControlFlow::Break; }
-                    if split.width() == 0 { return glib::ControlFlow::Continue; }
+                    if !window.is_fullscreen() {
+                        return glib::ControlFlow::Break;
+                    }
+                    if split.width() == 0 {
+                        return glib::ControlFlow::Continue;
+                    }
                     split.set_show_sidebar(false);
                     glib::ControlFlow::Break
                 });
@@ -276,12 +359,22 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
             return glib::Propagation::Stop;
         }
         w.set_visible(false);
+        if let Some(live) = a.live.borrow().clone() {
+            live.set_active(false);
+        }
+        if let Some(playback) = a.playback.borrow().clone() {
+            playback.stop();
+        }
+        if let Some(alerts) = a.alerts.borrow().clone() {
+            alerts.stop();
+        }
         let Some(application) = w.application() else { return glib::Propagation::Proceed };
         let (sites, audit) = (a.sites.clone(), a.audit.clone());
         let downloads = a.downloads.clone();
         let shutdown = async move {
-            if tokio::time::timeout(Duration::from_secs(6), downloads.shutdown()).await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(12), downloads.shutdown()).await.is_err() {
                 tracing::warn!("download cleanup timed out");
+                downloads.abort_workers();
             }
             let r = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(sites.logout_all(), audit.flush()) }).await;
             if r.is_err() {
@@ -289,9 +382,9 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
             }
         };
         let app2 = application.clone();
-        spawn_bg(shutdown, move |()| app2.quit());
+        spawn_bg(shutdown, move |_| app2.quit());
         // Even if the runtime is wedged, the app quits.
-        glib::timeout_add_local_once(Duration::from_secs(10), move || application.quit());
+        glib::timeout_add_local_once(Duration::from_secs(16), move || application.quit());
         glib::Propagation::Stop
     });
 
@@ -301,7 +394,11 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     }
     if let Some(w) = load_warning {
         tracing::warn!(message = %w.message(), "config load");
-        let t = adw::Toast::builder().title(w.message()).use_markup(false).timeout(0).build();
+        let t = adw::Toast::builder()
+            .title(w.message())
+            .use_markup(false)
+            .timeout(0)
+            .build();
         app.toasts.add_toast(t);
     }
     dev_screenshot(&app);
@@ -311,7 +408,18 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
 /// Development aid: `ALIBI_SCREENSHOT=out.png [ALIBI_SCREENSHOT_VIEW=playback]` renders the window
 /// to a PNG after a few seconds and quits. Used to review the UI headlessly (GDK_BACKEND=broadway).
 fn dev_screenshot(app: &Rc<App>) {
-    let Ok(path) = std::env::var("ALIBI_SCREENSHOT") else { return };
+    let Ok(path) = std::env::var("ALIBI_SCREENSHOT") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        eprintln!("ALIBI_SCREENSHOT must be an absolute path without ..");
+        return;
+    }
     match std::env::var("ALIBI_SCREENSHOT_VIEW").as_deref() {
         Ok("about") => {
             if let Some(a) = app.window.application() {
@@ -347,7 +455,11 @@ fn watch_for_updates(app: &Rc<App>, application: &adw::Application, button: &gtk
     let (a, u) = (app.clone(), url.clone());
     act.connect_activate(move |_, _| {
         // Only the project's own GitHub pages are opened, whatever the API answered.
-        if let Some(url) = u.borrow().as_deref().filter(|u| u.starts_with(crate::update::RELEASES)) {
+        if let Some(url) = u
+            .borrow()
+            .as_deref()
+            .filter(|u| u.starts_with(crate::update::RELEASES))
+        {
             gtk::UriLauncher::new(url).launch(Some(&a.window), gtk::gio::Cancellable::NONE, |_| {});
         }
     });
@@ -361,15 +473,25 @@ fn watch_for_updates(app: &Rc<App>, application: &adw::Application, button: &gtk
             if app.cfg.borrow().check_updates && url.borrow().is_none() {
                 let (app2, b, url) = (app.clone(), b.clone(), url.clone());
                 spawn_bg(crate::update::check(), move |r| match r {
-                    Ok(Some(rel)) => {
-                        b.set_tooltip_text(Some(&format!("Alibi VMS {} is available. {}", rel.version, crate::update::how_to_update())));
+                    Some(Ok(Some(rel))) => {
+                        b.set_tooltip_text(Some(&format!(
+                            "Alibi VMS {} is available. {}",
+                            rel.version,
+                            crate::update::how_to_update()
+                        )));
                         b.set_visible(true);
                         *url.borrow_mut() = Some(rel.url);
-                        let t = adw::Toast::builder().title(format!("Alibi VMS {} is available", rel.version)).use_markup(false).button_label("View").action_name("app.update").timeout(10).build();
+                        let t = adw::Toast::builder()
+                            .title(format!("Alibi VMS {} is available", rel.version))
+                            .use_markup(false)
+                            .button_label("View")
+                            .action_name("app.update")
+                            .timeout(10)
+                            .build();
                         app2.toasts.add_toast(t);
                     }
-                    Ok(None) => {}
-                    Err(e) => tracing::debug!(error = %e, "update check failed"),
+                    Some(Ok(None)) | None => {}
+                    Some(Err(e)) => tracing::debug!(error = %e, "update check failed"),
                 });
             }
             drop(app);
