@@ -5,6 +5,8 @@ pub mod download_dialog;
 pub mod downloads;
 pub mod live;
 pub mod playback;
+#[cfg(test)]
+mod ui_check;
 pub mod sidebar;
 pub mod sites_dialog;
 pub mod tile;

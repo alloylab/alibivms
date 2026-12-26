@@ -66,6 +66,10 @@ pub struct PlaybackView {
     /// View at the start of a middle-button pan.
     pan_from: Cell<Option<(f64, f64)>>,
     pointer_x: Cell<f64>,
+    /// True between scroll-begin and scroll-end, so a sideways swipe keeps panning.
+    scroll_gesture: Cell<bool>,
+    /// Axis chosen for the current scroll gesture.
+    scroll_pan: Cell<Option<bool>>,
     /// Month (year, 0-based month) and cameras the calendar marks were last asked for.
     marks_for: RefCell<Option<(i32, i32, Vec<Cam>)>>,
     app: Rc<App>,
@@ -212,7 +216,7 @@ impl PlaybackView {
             "Pick up to 4 cameras from one site on the left",
             "Click the timeline to play from that moment",
             "Drag across it to pick a range, then press Download",
-            "Scroll to zoom; horizontal scroll, Shift+scroll or middle-drag to pan",
+            "Scroll to zoom; horizontal scroll, Shift+scroll or middle-drag to pan. Sideways scroll zooms in first when the whole day is showing",
             "[ and ] jump between motion events",
             "Shift+←/→ step 10 s, Ctrl+←/→ step 1 min, Ctrl+Space plays/pauses",
         ]);
@@ -290,6 +294,8 @@ impl PlaybackView {
             drag_from: Cell::new(None),
             pan_from: Cell::new(None),
             pointer_x: Cell::new(0.0),
+            scroll_gesture: Cell::new(false),
+            scroll_pan: Cell::new(None),
             marks_for: RefCell::default(),
             app: app.clone(),
         });
@@ -904,6 +910,40 @@ impl PlaybackView {
         self.zoom_at(t, factor);
     }
 
+    /// Pointer time for zooming. Falls back to the middle of the bar before the first motion.
+    fn scroll_time(&self, scroll: &gtk::EventControllerScroll) -> f64 {
+        if let Some(event) = scroll.current_event()
+            && let Some((x, _)) = event.position()
+        {
+            return self.t_at(x);
+        }
+        let x = self.pointer_x.get();
+        if x > 0.0 {
+            self.t_at(x)
+        } else {
+            self.t_at(self.timeline.width() as f64 / 2.0)
+        }
+    }
+
+    /// Moves the visible window. The default view is the whole day, so a pan zooms in first;
+    /// otherwise the clamped day range would swallow the scroll and the bar would sit still.
+    fn pan_timeline(&self, seconds: f64) {
+        let (a, b) = self.view.get();
+        let span = b - a;
+        if span >= self.day_len() - 1.0 {
+            let x = self.pointer_x.get();
+            let x = if x > 0.0 {
+                x
+            } else {
+                self.timeline.width() as f64 / 2.0
+            };
+            self.zoom_at(self.t_at(x), 0.5);
+        }
+        let (a, b) = self.view.get();
+        let scale = if span > 0.0 { (b - a) / span } else { 1.0 };
+        self.set_view(a + seconds * scale, b - a);
+    }
+
     /// Pans so `t` is in view, if it is not already.
     fn reveal(&self, t: f64) {
         let (a, b) = self.view.get();
@@ -1039,6 +1079,13 @@ impl PlaybackView {
         // Vertical scroll zooms around the pointer; horizontal or Shift+scroll pans.
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let w = Rc::downgrade(self);
+        scroll.connect_scroll_begin(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.scroll_gesture.set(true);
+                v.scroll_pan.set(None);
+            }
+        });
+        let w = Rc::downgrade(self);
         scroll.connect_scroll(move |c, dx, dy| {
             let Some(v) = w.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -1047,15 +1094,38 @@ impl PlaybackView {
             let shift = scroll_shift(c);
             let surface = c.unit() == gtk::gdk::ScrollUnit::Surface;
             let (a, b) = v.view.get();
-            match timeline_scroll(dx, dy, shift, surface, v.timeline.width() as f64, b - a) {
-                Some(TimelineScroll::Pan(seconds)) => v.set_view(a + seconds, b - a),
-                Some(TimelineScroll::Zoom(steps)) => v.zoom_at(
-                    v.t_at(v.pointer_x.get()),
-                    1.25f64.powf(steps.clamp(-3.0, 3.0)),
-                ),
+            let locked = v.scroll_gesture.get().then(|| v.scroll_pan.get()).flatten();
+            match timeline_scroll(
+                dx,
+                dy,
+                shift,
+                surface,
+                v.timeline.width() as f64,
+                b - a,
+                locked,
+            ) {
+                Some(TimelineScroll::Pan(seconds)) => {
+                    if v.scroll_gesture.get() {
+                        v.scroll_pan.set(Some(true));
+                    }
+                    v.pan_timeline(seconds);
+                }
+                Some(TimelineScroll::Zoom(steps)) => {
+                    if v.scroll_gesture.get() {
+                        v.scroll_pan.set(Some(false));
+                    }
+                    v.zoom_at(v.scroll_time(c), 1.25f64.powf(steps.clamp(-3.0, 3.0)));
+                }
                 None => {}
             }
             glib::Propagation::Stop
+        });
+        let w = Rc::downgrade(self);
+        scroll.connect_scroll_end(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.scroll_gesture.set(false);
+                v.scroll_pan.set(None);
+            }
         });
         self.timeline.add_controller(scroll);
     }
@@ -1206,6 +1276,26 @@ impl PlaybackView {
     }
 }
 
+#[cfg(test)]
+impl PlaybackView {
+    pub(super) fn visible_for_test(&self) -> (f64, f64) {
+        self.view.get()
+    }
+
+    pub(super) fn day_for_test(&self) -> i64 {
+        self.day.get()
+    }
+
+    pub(super) fn timeline_for_test(&self) -> gtk::DrawingArea {
+        self.timeline.clone()
+    }
+
+    pub(super) fn set_playing_for_test(&self, playing: bool) {
+        self.playing.set(playing);
+        self.cursor.set(Some(self.day.get() as f64 + 60.0));
+    }
+}
+
 fn typing_in_field(window: &adw::ApplicationWindow) -> bool {
     gtk::prelude::RootExt::focus(window).is_some_and(|w| {
         w.is::<gtk::Text>()
@@ -1227,6 +1317,7 @@ enum TimelineScroll {
 
 /// Picks pan or zoom from one scroll. Horizontal motion wins over a smaller vertical drift,
 /// so a sideways swipe moves the time bar instead of changing the zoom.
+/// `locked` keeps a touchpad gesture on the axis chosen by its first movement.
 fn timeline_scroll(
     dx: f64,
     dy: f64,
@@ -1234,6 +1325,7 @@ fn timeline_scroll(
     surface: bool,
     width: f64,
     span: f64,
+    locked: Option<bool>,
 ) -> Option<TimelineScroll> {
     let pan = |delta: f64| {
         if surface {
@@ -1242,9 +1334,12 @@ fn timeline_scroll(
             delta * span * 0.05
         }
     };
-    if shift {
-        let delta = dx + dy;
+    if shift || locked == Some(true) {
+        let delta = if dx != 0.0 { dx } else { dy };
         return (delta != 0.0).then_some(TimelineScroll::Pan(pan(delta)));
+    }
+    if locked == Some(false) {
+        return (dy != 0.0).then_some(TimelineScroll::Zoom(dy));
     }
     if dx.abs() > dy.abs() {
         Some(TimelineScroll::Pan(pan(dx)))
@@ -1257,13 +1352,24 @@ fn timeline_scroll(
 
 /// Scroll deltas, including a discrete left/right wheel that reports only a direction.
 fn scroll_deltas(scroll: &gtk::EventControllerScroll, dx: f64, dy: f64) -> (f64, f64) {
+    let event = scroll
+        .current_event()
+        .and_then(|event| event.downcast::<gtk::gdk::ScrollEvent>().ok());
+    if let Some(event) = event.as_ref() {
+        match event.direction() {
+            gtk::gdk::ScrollDirection::Left => {
+                return (if dx != 0.0 { dx } else { -1.0 }, 0.0);
+            }
+            gtk::gdk::ScrollDirection::Right => {
+                return (if dx != 0.0 { dx } else { 1.0 }, 0.0);
+            }
+            _ => {}
+        }
+    }
     if dx != 0.0 || dy != 0.0 {
         return (dx, dy);
     }
-    let Some(event) = scroll.current_event() else {
-        return (0.0, 0.0);
-    };
-    let Ok(event) = event.downcast::<gtk::gdk::ScrollEvent>() else {
+    let Some(event) = event else {
         return (0.0, 0.0);
     };
     let (dx, dy) = event.deltas();
@@ -1271,8 +1377,6 @@ fn scroll_deltas(scroll: &gtk::EventControllerScroll, dx: f64, dy: f64) -> (f64,
         return (dx, dy);
     }
     match event.direction() {
-        gtk::gdk::ScrollDirection::Left => (-1.0, 0.0),
-        gtk::gdk::ScrollDirection::Right => (1.0, 0.0),
         gtk::gdk::ScrollDirection::Up => (0.0, -1.0),
         gtk::gdk::ScrollDirection::Down => (0.0, 1.0),
         _ => (0.0, 0.0),
@@ -1313,11 +1417,11 @@ mod tests {
     #[test]
     fn horizontal_wheel_pans_the_timeline() {
         assert_eq!(
-            timeline_scroll(1.0, 0.0, false, false, 800.0, 3600.0),
+            timeline_scroll(1.0, 0.0, false, false, 800.0, 3600.0, None),
             Some(TimelineScroll::Pan(180.0))
         );
         assert_eq!(
-            timeline_scroll(-2.0, 0.2, false, false, 800.0, 3600.0),
+            timeline_scroll(-2.0, 0.2, false, false, 800.0, 3600.0, None),
             Some(TimelineScroll::Pan(-360.0))
         );
     }
@@ -1325,7 +1429,7 @@ mod tests {
     #[test]
     fn sideways_trackpad_swipe_pans_by_pixels() {
         assert_eq!(
-            timeline_scroll(80.0, 4.0, false, true, 800.0, 3600.0),
+            timeline_scroll(80.0, 4.0, false, true, 800.0, 3600.0, None),
             Some(TimelineScroll::Pan(360.0))
         );
     }
@@ -1333,7 +1437,7 @@ mod tests {
     #[test]
     fn vertical_wheel_still_zooms() {
         assert_eq!(
-            timeline_scroll(0.0, -1.0, false, false, 800.0, 3600.0),
+            timeline_scroll(0.0, -1.0, false, false, 800.0, 3600.0, None),
             Some(TimelineScroll::Zoom(-1.0))
         );
     }
@@ -1341,8 +1445,16 @@ mod tests {
     #[test]
     fn shift_scroll_pans() {
         assert_eq!(
-            timeline_scroll(0.0, 1.0, true, false, 800.0, 3600.0),
+            timeline_scroll(0.0, 1.0, true, false, 800.0, 3600.0, None),
             Some(TimelineScroll::Pan(180.0))
+        );
+    }
+
+    #[test]
+    fn locked_sideways_swipe_keeps_panning() {
+        assert_eq!(
+            timeline_scroll(2.0, 8.0, false, true, 800.0, 3600.0, Some(true)),
+            Some(TimelineScroll::Pan(9.0))
         );
     }
 }
