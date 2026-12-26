@@ -1,18 +1,58 @@
 //! Seal local settings. Portable exports use the separate, explicit backup flow.
 use anyhow::{Context, Result, ensure};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 const MAGIC: &[u8] = b"AlibiVMS-settings-v1\n";
 static KEY: Mutex<Option<Key>> = Mutex::new(None);
+static STORE_READY: AtomicBool = AtomicBool::new(false);
+static STORE_INIT: Mutex<()> = Mutex::new(());
 
 struct Key {
     local: bool,
     bytes: [u8; 32],
 }
 
-fn entry() -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new(
+fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::api::CredentialStore>> {
+    #[cfg(target_os = "macos")]
+    let store: std::sync::Arc<keyring_core::api::CredentialStore> =
+        apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(target_os = "windows")]
+    let store: std::sync::Arc<keyring_core::api::CredentialStore> =
+        windows_native_keyring_store::Store::new()?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let store: std::sync::Arc<keyring_core::api::CredentialStore> =
+        zbus_secret_service_keyring_store::Store::new()?;
+    #[cfg(any(unix, windows))]
+    {
+        Ok(store)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(keyring_core::Error::NoDefaultStore)
+    }
+}
+
+fn ensure_store() -> Result<()> {
+    if STORE_READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let _guard = STORE_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if STORE_READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let store = platform_store()?;
+    keyring_core::set_default_store(store);
+    STORE_READY.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn entry() -> Result<keyring_core::Entry> {
+    ensure_store()?;
+    Ok(keyring_core::Entry::new(
         "io.github.alloylab.alibivms",
         "settings-v1",
     )?)
@@ -24,7 +64,7 @@ fn native(create: bool) -> Result<Key> {
         Ok(bytes) => bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("unexpected keyring entry length"))?,
-        Err(keyring::Error::NoEntry) if create => {
+        Err(keyring_core::Error::NoEntry) if create => {
             let bytes: [u8; 32] = rand::random();
             entry.set_secret(&bytes)?;
             ensure!(
@@ -69,10 +109,21 @@ pub fn local_key() -> bool {
 /// True when there is no usable secret store, as opposed to a store that is present but locked.
 fn keyring_missing(err: &anyhow::Error) -> bool {
     err.chain().any(|e| {
+        if let Some(error) = e.downcast_ref::<keyring_core::Error>() {
+            // Store setup failures used to arrive as "platform secure storage" errors.
+            // A locked store stays an unlock error so settings are not resealed locally.
+            if matches!(
+                error,
+                keyring_core::Error::NoDefaultStore | keyring_core::Error::PlatformFailure(_)
+            ) {
+                return true;
+            }
+        }
         let text = e.to_string().to_ascii_lowercase();
         text.contains("no default store")
             || text.contains("not found")
             || text.contains("no storage")
+            || text.contains("platform failure")
             || text.contains("platform secure storage")
     })
 }

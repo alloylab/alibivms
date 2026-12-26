@@ -18,6 +18,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Returning to Playback resumes at the last play head.
 - A site that cannot start stays in the list as offline. Time-zone changes refresh the sidebar.
 - Importing settings shows when a saved NVR address will change.
+- Dependency updates clear the rustls, rustls-webpki, serde_json, url, webpki-roots, and zip advisories reported by cargo audit.
 
 ### Changed
 - Profiles with credentials are encrypted on upgrade. Use settings export to migrate to another machine or an older version.
@@ -27,6 +28,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Clip download gives ffmpeg a local SDP file, so the proxy token is not on the command line.
 - Test connection tries HTTPS first when the address is plain HTTP.
 - The local RTSP proxy requires Digest and ignores a first connection that does not carry its token.
+- Linux settings keys use the Secret Service through zbus 6. The GStreamer GTK plugin build records its metadata date with the time crate.
+- The app uses rand 0.10, and the Windows file move uses windows-sys 0.101.
 
 ### Added
 - Settings are backed up nightly or on launch if today’s snapshot is missing. The app keeps seven local calendar days.

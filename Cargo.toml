@@ -17,4 +17,9 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tracing = "0.1"
 md5 = "0.7"
-rand = "0.9"
+rand = "0.10"
+
+# gst-plugin-gtk4 still builds plugin dates with gst-plugin-version-helper 0.8.4,
+# whose crates.io release depends on the unmaintained chrono crate.
+[patch.crates-io]
+gst-plugin-version-helper = { path = "third_party/gst-plugin-version-helper" }
