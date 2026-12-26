@@ -93,6 +93,7 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
         stack: stack.clone(),
         split: split.clone(),
         cfg: RefCell::new(cfg),
+        backups: crate::backup::Daily::new(load_warning.is_none()),
         sites,
         downloads,
         audit: Audit::new(config::data_dir().join("audit.log")),
@@ -104,6 +105,7 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
         alerts: RefCell::default(),
     });
 
+    app.backups.start(&app);
     let sidebar = Sidebar::new(&app);
     split.set_sidebar(Some(&sidebar.root));
     let live = LiveView::new(&app);

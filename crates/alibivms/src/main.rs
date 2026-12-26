@@ -3,10 +3,12 @@
 
 mod app;
 mod audit;
+mod backup;
 mod bundle;
 mod cloud_media;
 mod config;
 mod download;
+mod files;
 mod motion;
 mod rtsp_proxy;
 mod sites;

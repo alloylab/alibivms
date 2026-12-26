@@ -151,7 +151,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 impl Config {
-    fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         config_dir().join("config.json")
     }
 
@@ -469,6 +469,10 @@ pub fn normalize_url(u: &str) -> String {
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_private_with(path, bytes, |tmp, dest| std::fs::rename(tmp, dest))
+}
+
+pub(crate) fn write_private_with(path: &Path, bytes: &[u8], publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> anyhow::Result<()> {
     use std::io::Write;
     let tmp = path.with_file_name(format!(".alibivms-{}.tmp", uuid::Uuid::new_v4()));
     let mut opts = std::fs::OpenOptions::new();
@@ -482,7 +486,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let result = (move || -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()
-    })().and_then(|_| std::fs::rename(&tmp, path));
+    })().and_then(|_| publish(&tmp, path));
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }
     Ok(result?)
 }

@@ -743,3 +743,6 @@ impl LiveView {
 fn tour_label(secs: u32) -> String {
     if secs.is_multiple_of(60) { format!("Every {} min", secs / 60) } else { format!("Every {secs} s") }
 }
+
+#[cfg(test)]
+mod soak;

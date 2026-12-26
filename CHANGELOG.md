@@ -18,6 +18,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Enlarging a tile suspends the other feeds. Large grids try SD after repeated HD failures, and a failing hardware decoder can switch to software.
 
 ### Added
+- Settings are backed up nightly or on launch if today’s snapshot is missing. The app keeps seven local calendar days.
 - The Downloads view restores up to 100 completed jobs and warns about clip duration and decode problems.
 - Rotating application and panic logs record source locations without dynamic error fields.
 - Site diagnostics show live restarts, motion search times, export phases and the number of export processes.

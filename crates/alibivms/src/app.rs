@@ -50,6 +50,7 @@ pub struct App {
     pub stack: adw::ViewStack,
     pub split: adw::OverlaySplitView,
     pub cfg: RefCell<Config>,
+    pub backups: crate::backup::Daily,
     pub sites: Sites,
     pub downloads: Downloads,
     pub audit: Audit,
@@ -73,6 +74,8 @@ impl App {
     pub fn save_config(&self) {
         if let Err(e) = self.cfg.borrow().save() {
             self.toast(format!("Could not save settings: {e:#}"));
+        } else {
+            self.backups.saved(self);
         }
     }
 

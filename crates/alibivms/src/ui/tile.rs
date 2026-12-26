@@ -1193,3 +1193,10 @@ fn only_reduce_an_unstable_hd_grid_stream() {
     assert!(!reduce_quality(2, true, 4, false, false));
     assert!(!reduce_quality(2, false, 16, false, false));
 }
+
+#[cfg(test)]
+impl Tile {
+    pub(super) fn decoded_frames(&self) -> u64 {
+        self.player.borrow().as_ref().map_or(0, Player::frames)
+    }
+}

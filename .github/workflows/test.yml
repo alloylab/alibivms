@@ -37,7 +37,7 @@ jobs:
       - name: Exercise real MP4 exports and live reconnects
         env:
           ALIBI_SOAK_SECONDS: '65'
-        run: cargo test --locked -p alibivms -- --ignored --nocapture
+        run: cargo test --locked -p alibivms -- --ignored --nocapture live_decoder_soak verifies_real_mp4
 
   macos:
     runs-on: macos-15

@@ -87,6 +87,21 @@ records downloads and site changes. Its directory also contains download history
 `application.log` and `crash.log` files. These diagnostic logs record event locations and panic
 locations. They omit dynamic error fields and panic messages.
 
+### Automatic settings backups
+
+While Alibi VMS is open, it checks for a new local date every minute. The first check after
+midnight saves that day's settings. Starting the app later creates today's backup if missing.
+A new profile gets its first backup when settings are first saved. Reopening or editing the app
+does not replace an existing daily snapshot. Days when the app never ran are left empty.
+
+Backups live in `backups/config-YYYY-MM-DD.bak` under the settings directory. The app keeps
+today and the six preceding calendar days. It removes older daily snapshots only after today's
+backup exists. Backup files preserve the original settings encryption.
+
+To restore a snapshot, close Alibi VMS, move the current `config.json` aside, then copy the
+desired backup to `config.json` in the settings directory and reopen the app. Encrypted snapshots
+need their original keyring entry or local key. They don't include the key or video files.
+
 **Back up settings before upgrading or moving machines.** Use the app's settings export.
 Exports omit credentials by default. If you explicitly include credentials, the exported JSON
 contains readable passwords and sign-in hashes. Store it securely.
@@ -125,6 +140,14 @@ Set `ALIBI_SOAK_SECONDS=65` for a quick check.
 ```sh
 cargo test --locked -p alibivms live_decoder_soak -- --ignored --nocapture
 ```
+
+For the separate full-app test, run `python3 scripts/full-app-soak.py` on a Linux test display
+with Python GObject bindings and the GStreamer RTSP server introspection package installed.
+Use `--seconds 15` for a short trial. The default is 24 hours. The runner creates a disposable
+profile and four loopback cameras. The ignored test runs the GTK window, checks each player's
+frame count and the main loop every five seconds, and cycles through Playback and Downloads
+every five minutes. It reports memory, threads and open file descriptors. These test hooks are
+compiled only into the Rust test executable.
 
 ## Releasing
 
