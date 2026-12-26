@@ -45,7 +45,10 @@ pub struct Site {
     /// Model, firmware and serial of each channel's camera, as the NVR reports them.
     cameras: RwLock<Vec<ChannelDeviceInfo>>,
     /// Bounds concurrent clip pulls so downloads cannot starve live and playback.
-    pub download_slots: Semaphore,
+    pub download_slots: Arc<Semaphore>,
+    pub stream_starts: Arc<Semaphore>,
+    pub live_restarts: Arc<AtomicU64>,
+    pub motion_searches: Arc<RwLock<BTreeMap<u32, i64>>>,
     generation: Arc<AtomicU64>,
 }
 
@@ -92,24 +95,26 @@ impl Site {
 
     async fn refresh(&self) -> lapi::Result<()> {
         let device = self.client.device_info().await?;
-        let time = self.client.device_time().await.ok();
         let channels = self.client.channels().await?;
-        let cameras = self.client.channel_device_infos().await.unwrap_or_else(|e| {
-            tracing::debug!(site = %self.cfg.id, error = %e, "no camera models");
-            Vec::new()
-        });
-        let changed = *self.channels.read().unwrap() != channels || self.cameras.read().unwrap().len() != cameras.len();
+        let changed = *self.channels.read().unwrap() != channels;
         *self.channels.write().unwrap() = channels;
-        *self.cameras.write().unwrap() = cameras;
-        let mut st = self.status.write().unwrap();
-        let was_online = st.online;
-        st.online = true;
-        st.error = None;
-        st.device = Some(device);
-        st.time_zone = time.map(|t| t.time_zone);
-        drop(st);
-        if changed || !was_online {
-            self.bump();
+        let was_online = {
+            let mut st = self.status.write().unwrap();
+            let online = st.online;
+            st.online = true;
+            st.error = None;
+            st.device = Some(device);
+            online
+        };
+        if changed || !was_online { self.bump(); }
+        // Make cameras usable before optional metadata queries finish.
+        if let Ok(cameras) = self.client.channel_device_infos().await {
+            let changed = self.cameras.read().unwrap().len() != cameras.len();
+            *self.cameras.write().unwrap() = cameras;
+            if changed { self.bump(); }
+        }
+        if let Ok(time) = self.client.device_time().await {
+            self.status.write().unwrap().time_zone = Some(time.time_zone);
         }
         Ok(())
     }
@@ -145,7 +150,10 @@ impl Site {
             status: RwLock::new(self.status()),
             channels: RwLock::new(self.channels()),
             cameras: RwLock::new(self.cameras.read().unwrap().clone()),
-            download_slots: Semaphore::new(DOWNLOAD_SLOTS),
+            download_slots: self.download_slots.clone(),
+            stream_starts: self.stream_starts.clone(),
+            live_restarts: self.live_restarts.clone(),
+            motion_searches: self.motion_searches.clone(),
             generation: self.generation.clone(),
         }
     }
@@ -262,7 +270,10 @@ impl Sites {
                 }
             };
             let site = Site {
-                download_slots: Semaphore::new(DOWNLOAD_SLOTS),
+                download_slots: Arc::new(Semaphore::new(DOWNLOAD_SLOTS)),
+                stream_starts: Arc::new(Semaphore::new(4)),
+                live_restarts: Arc::default(),
+                motion_searches: Arc::default(),
                 cfg: cfg.clone(),
                 client: Arc::new(client),
                 creds,

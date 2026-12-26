@@ -31,6 +31,7 @@ pub(crate) enum Message {
     Text { head: String, body: Bytes },
 }
 
+const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 
 pub(crate) async fn read_message<R: AsyncBufRead + Unpin>(r: &mut R) -> std::io::Result<Option<Message>> {
@@ -48,24 +49,31 @@ pub(crate) async fn read_message<R: AsyncBufRead + Unpin>(r: &mut R) -> std::io:
         r.read_exact(&mut frame[4..]).await?;
         return Ok(Some(Message::Data(frame.freeze())));
     }
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid RTSP message length");
     let mut head = String::new();
+    let mut limited = (&mut *r).take(MAX_HEAD as u64);
     loop {
         let mut line = String::new();
-        if r.read_line(&mut line).await? == 0 {
-            return Ok(None);
+        if limited.read_line(&mut line).await? == 0 || !line.ends_with('\n') {
+            return Err(invalid());
         }
         if line == "\r\n" || line == "\n" {
             if head.is_empty() {
-                continue; // stray blank line between messages
+                continue;
             }
             break;
         }
         head.push_str(&line);
-        if head.len() > MAX_HEAD {
-            return Err(std::io::Error::other("RTSP header too large"));
-        }
     }
-    let len = header(&head, "Content-Length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let mut lengths = head.lines().skip(1).filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("Content-Length"));
+    let len = match lengths.next() {
+        Some((_, value)) => value.trim().parse::<usize>().map_err(|_| invalid())?,
+        None => 0,
+    };
+    if len > MAX_BODY || lengths.next().is_some() {
+        return Err(invalid());
+    }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await?;
     Ok(Some(Message::Text { head: head.trim_end().to_string(), body: body.into() }))
@@ -501,5 +509,48 @@ mod tests {
         assert!(matches!(read_message(&mut r).await.unwrap(), Some(Message::Data(ref d)) if d.len() == 6));
         assert!(matches!(read_message(&mut r).await.unwrap(), Some(Message::Text { .. })));
         assert!(read_message(&mut r).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_lengths_and_incomplete_messages() {
+        for length in ["-1", "4194305", "3\r\nContent-Length: 2", "3"] {
+            let msg = format!("RTSP/1.0 200 OK\r\nContent-Length: {length}\r\n\r\nab");
+            assert!(read_message(&mut msg.as_bytes()).await.is_err());
+        }
+        let data = vec![b'x'; MAX_HEAD + 1];
+        let mut reader = &data[..];
+        assert!(read_message(&mut reader).await.is_err());
+        assert_eq!(reader.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn upstream_disconnect_then_reconnect() {
+        timeout(Duration::from_secs(8), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = format!("rtsp://{}/live", listener.local_addr().unwrap());
+            for attempt in 0..8 {
+                let creds = Credentials { username: "u".into(), password: "p".into() };
+                let proxy = start(Upstream::Direct { url: target.clone(), creds }, None).await.unwrap();
+                let (mut camera, _) = listener.accept().await.unwrap();
+                let host = proxy.local_url.trim_start_matches("rtsp://").split('/').next().unwrap();
+                let mut client = TcpStream::connect(host).await.unwrap();
+                client.write_all(format!("OPTIONS {} RTSP/1.0\r\nCSeq: 1\r\n\r\n", proxy.local_url).as_bytes()).await.unwrap();
+                let mut reader = BufReader::new(&mut camera);
+                assert!(matches!(read_message(&mut reader).await.unwrap(), Some(Message::Text { head, .. }) if head.contains(&target)));
+                if attempt % 2 == 0 {
+                    camera.write_all(b"RTSP/1.0 200 OK\r\nContent-Length: 3\r\n\r\na").await.unwrap();
+                } else {
+                    camera.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n").await.unwrap();
+                }
+                drop(camera);
+                let mut received = Vec::new();
+                client.read_to_end(&mut received).await.unwrap();
+                if attempt % 2 == 0 {
+                    assert!(received.is_empty());
+                } else {
+                    assert!(received.starts_with(b"RTSP/1.0 200 OK"));
+                }
+            }
+        }).await.expect("proxy did not close after losing the recorder");
     }
 }

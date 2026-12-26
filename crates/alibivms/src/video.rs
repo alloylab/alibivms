@@ -17,6 +17,7 @@ pub enum Event {
     Playing,
     Buffering(i32),
     Error(String),
+    HardwareFailed,
     Ended,
     /// The stream carries an audio track.
     HasAudio,
@@ -32,6 +33,7 @@ const AUDIO_FAILED_MSG: &str = "alibi-audio-failed";
 
 pub struct Player {
     pipeline: gst::Pipeline,
+    hardware: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub paintable: gdk::Paintable,
     queue: gst::Element,
     codec: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -65,7 +67,7 @@ impl VideoInfo {
 
 impl Player {
     /// `live` keeps latency low and drops late frames; replay favours smoothness.
-    pub fn new(url: &str, creds: &Credentials, live: bool, on_event: impl Fn(Event) + 'static) -> anyhow::Result<Self> {
+    pub fn new(url: &str, creds: &Credentials, live: bool, software: bool, on_event: impl Fn(Event) + 'static) -> anyhow::Result<Self> {
         let pipeline = gst::Pipeline::new();
         let src = gst::ElementFactory::make("rtspsrc")
             .property("location", url)
@@ -79,6 +81,9 @@ impl Player {
             .context("rtspsrc missing (install gstreamer1.0-plugins-good)")?;
         src.set_property_from_str("protocols", "tcp");
         let decode = gst::ElementFactory::make("decodebin").build()?;
+        if software {
+            decode.set_property("force-sw-decoders", true);
+        }
         let queue = gst::ElementFactory::make("queue").property("max-size-buffers", 3u32).build()?;
         let convert = gst::ElementFactory::make("videoconvert").build()?;
         let sink = gst::ElementFactory::make("gtk4paintablesink").build()?;
@@ -131,11 +136,14 @@ impl Player {
                 let _ = pad.link(&sinkpad);
             }
         });
-        decode.downcast_ref::<gst::Bin>().expect("decodebin is a bin").connect_deep_element_added(|_, _, el| {
+        let hardware = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let selected = hardware.clone();
+        decode.downcast_ref::<gst::Bin>().expect("decodebin is a bin").connect_deep_element_added(move |_, _, el| {
             if let Some(f) = el.factory()
                 && f.has_type(gst::ElementFactoryType::DECODER)
             {
                 let hw = f.has_type(gst::ElementFactoryType::HARDWARE);
+                selected.store(hw, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!(decoder = %f.name(), hardware = hw, "video decoder chosen");
             }
         });
@@ -181,7 +189,13 @@ impl Player {
                 MessageView::Error(e) => {
                     let detail = e.debug().map(|d| d.to_string()).unwrap_or_default();
                     tracing::warn!(error = %e.error(), %detail, "video pipeline error");
-                    on_event(Event::Error(friendly_error(&e.error().to_string(), &detail)));
+                    let hardware_error = msg.src().and_then(|s| s.downcast_ref::<gst::Element>())
+                        .and_then(|el| el.factory()).is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE));
+                    if hardware_error && !software {
+                        on_event(Event::HardwareFailed);
+                    } else {
+                        on_event(Event::Error(friendly_error(&e.error().to_string(), &detail)));
+                    }
                 }
                 MessageView::Eos(_) => on_event(Event::Ended),
                 MessageView::Buffering(b) => on_event(Event::Buffering(b.percent())),
@@ -202,7 +216,7 @@ impl Player {
             let _ = pipeline.set_state(gst::State::Null);
             return Err(e).context("starting video");
         }
-        Ok(Self { pipeline, paintable, queue, codec, audio_pad, audio, frames, _bus: bus })
+        Ok(Self { pipeline, hardware, paintable, queue, codec, audio_pad, audio, frames, _bus: bus })
     }
 
     /// Plays or mutes the audio track. The first time sound is turned on the decoder and sink
@@ -245,6 +259,10 @@ impl Player {
             gst::PadProbeReturn::Remove
         });
         Ok(())
+    }
+
+    pub fn uses_hardware(&self) -> bool {
+        self.hardware.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many video frames have been decoded since the stream started.
@@ -377,7 +395,7 @@ pub fn start_at_keyframe(decodebin: &gst::Element) {
 /// under load. Hardware decoders (VA-API, NVDEC) outrank both when installed.
 pub fn tune_decoders() {
     let registry = gst::Registry::get();
-    if let Some(f) = registry.lookup_feature("libde265dec") {
+    if registry.lookup_feature("avdec_h265").is_some() && let Some(f) = registry.lookup_feature("libde265dec") {
         f.set_rank(gst::Rank::NONE);
     }
 }
@@ -434,11 +452,61 @@ mod tests {
         pipeline.set_state(gst::State::Playing).unwrap();
         // FU-A start of a slice, then a whole slice, then another.
         for (seq, payload) in [(1, &[0x7c, 0x81, 1, 2, 3][..]), (2, &[0x41, 0x9a, 1, 2, 3]), (3, &[0x41, 0x9a, 4, 5, 6])] {
-            src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&rtp(seq, payload)]);
+            assert_eq!(src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&rtp(seq, payload)]), gst::FlowReturn::Ok);
         }
-        src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]);
+        assert_eq!(src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]), gst::FlowReturn::Ok);
         let msg = pipeline.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
         pipeline.set_state(gst::State::Null).unwrap();
         assert!(matches!(msg.as_ref().map(|m| m.view()), Some(gst::MessageView::Eos(_))), "{msg:?}");
+    }
+}
+
+/// Exercise four live decode paths without a recorder or a display. Periodically reconnect one.
+#[cfg(test)]
+#[test]
+#[ignore = "24-hour live decoder soak; set ALIBI_SOAK_SECONDS for a shorter run"]
+fn live_decoder_soak() {
+    use std::{sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
+    gst::init().unwrap();
+    let seconds = std::env::var("ALIBI_SOAK_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(86400);
+    let start = Instant::now();
+    let make = || {
+        let pipeline = gst::parse::launch(
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,format=I420,width=320,height=192,framerate=10/1 ! jpegenc ! rtpjpegpay ! rtpjpegdepay ! decodebin name=d ! queue max-size-buffers=3 ! videoconvert ! fakesink name=view sync=false"
+        ).unwrap().downcast::<gst::Pipeline>().unwrap();
+        let decode = pipeline.by_name("d").unwrap();
+        decode.set_property("force-sw-decoders", true);
+        start_at_keyframe(&decode);
+        let count = Arc::new(AtomicU64::new(0));
+        let frames = count.clone();
+        pipeline.by_name("view").unwrap().static_pad("sink").unwrap().add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            frames.fetch_add(1, Ordering::Relaxed);
+            gst::PadProbeReturn::Ok
+        });
+        pipeline.set_state(gst::State::Playing).unwrap();
+        (pipeline, count)
+    };
+    let mut cameras: Vec<_> = (0..4).map(|_| make()).collect();
+    let mut total = 0;
+    let mut round = 0;
+    while start.elapsed().as_secs() < seconds {
+        std::thread::sleep(Duration::from_secs((seconds - start.elapsed().as_secs().min(seconds)).clamp(1, 30)));
+        for (pipeline, count) in &cameras {
+            if let Some(msg) = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos]) {
+                panic!("unexpected stream termination {msg:?}");
+            }
+            let frames = count.swap(0, Ordering::Relaxed);
+            assert!(frames > 0, "decoder stalled");
+            total += frames;
+        }
+        let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        eprintln!("elapsed={} frames={total} {}", start.elapsed().as_secs(), rss.lines().find(|l| l.starts_with("VmRSS")).unwrap_or(""));
+        let tile = &mut cameras[round % 4];
+        tile.0.set_state(gst::State::Null).unwrap();
+        *tile = make();
+        round += 1;
+    }
+    for (pipeline, _) in cameras {
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 }

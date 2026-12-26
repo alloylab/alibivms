@@ -14,7 +14,7 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 use crate::{
     app::Cam,
-    sites::{Site, Sites, now},
+    sites::{Sites, now},
 };
 
 pub const POLL_EVERY: Duration = Duration::from_secs(30);
@@ -24,7 +24,7 @@ const WINDOW: i64 = 600;
 pub const COOLDOWN: i64 = 120;
 /// Concurrent record searches per site.
 const PER_SITE: usize = 2;
-/// A site's requests are spread over this much of each poll.
+/// Each site's requests are spread over this much of each poll.
 const SPREAD: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest wait after repeated failures: `POLL_EVERY * 2^MAX_BACKOFF`.
@@ -92,78 +92,92 @@ pub fn spawn(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSen
     crate::app::rt().spawn(run(sites, watched, tx));
 }
 
+#[derive(Default)]
+struct Poll {
+    failures: u32,
+    retry: Option<Instant>,
+    last_success: Option<i64>,
+    running: bool,
+}
+
+impl Poll {
+    fn fail(&mut self) {
+        self.failures = (self.failures + 1).min(MAX_BACKOFF);
+        self.retry = Some(Instant::now() + POLL_EVERY * 2u32.pow(self.failures));
+    }
+
+    fn begin(&self, t: i64) -> i64 {
+        // Overlap the previous request and bound catch-up after extended outages.
+        self.last_success.map_or(t - WINDOW, |last| (last - 60).clamp(t - 86400, t - WINDOW))
+    }
+}
+
 async fn run(sites: Sites, watched: Watched, tx: tokio::sync::mpsc::UnboundedSender<Alert>) {
     let mut tracker = Tracker::default();
-    // Failing sites: consecutive failures and when to try again.
-    let mut backoff: HashMap<String, (u32, Instant)> = HashMap::new();
+    let mut polls: HashMap<Cam, Poll> = HashMap::new();
+    let mut slots = HashMap::new();
+    let mut jobs = JoinSet::<(Cam, i64, Result<Vec<RecordSegment>, String>)>::new();
     let mut tick = tokio::time::interval(POLL_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
-        let watch = watched.read().unwrap().clone();
-        tracker.retain(|c| watch.get(&c.site).is_some_and(|s| s.contains(&c.channel)));
-        let mut jobs = JoinSet::new();
-        for (id, chans) in watch {
-            if chans.is_empty() || backoff.get(&id).is_some_and(|(_, until)| Instant::now() < *until) {
-                continue;
-            }
-            // An offline site reconnects on its own; nothing to ask until then.
-            let Some(site) = sites.get(&id).filter(|s| s.status().online) else { continue };
-            jobs.spawn(poll_site(site, chans));
-        }
-        while let Some(r) = jobs.join_next().await {
-            let Ok((id, results)) = r else { continue };
-            let mut failed = false;
-            for (channel, r) in results {
-                match r {
+        tokio::select! {
+            _ = tx.closed() => return,
+            result = jobs.join_next(), if !jobs.is_empty() => {
+                let Some(Ok((cam, t, result))) = result else { continue };
+                let Some(poll) = polls.get_mut(&cam) else { continue };
+                poll.running = false;
+                if !watched.read().unwrap().get(&cam.site).is_some_and(|s| s.contains(&cam.channel)) {
+                    continue;
+                }
+                match result {
                     Ok(segs) => {
-                        let cam = Cam { site: id.clone(), channel };
-                        if let Some(a) = tracker.feed(&cam, &segs, now())
-                            && tx.send(a).is_err()
-                        {
+                        *poll = Poll { last_success: Some(t), ..Default::default() };
+                        if let Some(a) = tracker.feed(&cam, &segs, now()) && tx.send(a).is_err() {
                             return;
                         }
                     }
                     Err(e) => {
-                        tracing::debug!(site = %id, channel, error = %e, "motion poll failed");
-                        failed = true;
+                        tracing::debug!(site = %cam.site, channel = cam.channel, error = %e, "motion poll failed");
+                        poll.fail();
                     }
                 }
             }
-            if failed {
-                let n = backoff.get(&id).map_or(0, |b| b.0) + 1;
-                backoff.insert(id, (n, Instant::now() + POLL_EVERY * 2u32.pow(n.min(MAX_BACKOFF))));
-            } else {
-                backoff.remove(&id);
+            _ = tick.tick() => {
+                let watch = watched.read().unwrap().clone();
+                let selected = |c: &Cam| watch.get(&c.site).is_some_and(|s| s.contains(&c.channel));
+                tracker.retain(selected);
+                polls.retain(|cam, p| p.running || selected(cam));
+                slots.retain(|id, _| watch.contains_key(id));
+                for (id, chans) in watch {
+                    let Some(site) = sites.get(&id).filter(|s| s.status().online) else { continue };
+                    let sem = slots.entry(id.clone()).or_insert_with(|| Arc::new(Semaphore::new(PER_SITE)));
+                    let gap = SPREAD / chans.len().max(1) as u32;
+                    for (i, channel) in chans.into_iter().enumerate() {
+                        let cam = Cam { site: id.clone(), channel };
+                        let poll = polls.entry(cam.clone()).or_default();
+                        if poll.running || poll.retry.is_some_and(|until| Instant::now() < until) {
+                            continue;
+                        }
+                        poll.running = true;
+                        let (site, sem, begin) = (site.clone(), sem.clone(), poll.begin(now()));
+                        jobs.spawn(async move {
+                            tokio::time::sleep(gap * i as u32).await;
+                            let _slot = sem.acquire().await;
+                            let t = now();
+                            let r = match tokio::time::timeout(REQUEST_TIMEOUT, site.client.records(channel, begin, t + 60)).await {
+                                Ok(r) => r.map_err(|e| e.to_string()),
+                                Err(_) => Err("timed out".into()),
+                            };
+                            if r.is_ok() {
+                                site.motion_searches.write().unwrap().insert(channel, t);
+                            }
+                            (cam, t, r)
+                        });
+                    }
+                }
             }
         }
     }
-}
-
-/// Recent recordings of each channel on one site, a few at a time and spread out.
-async fn poll_site(site: Arc<Site>, chans: BTreeSet<u32>) -> (String, Vec<(u32, Result<Vec<RecordSegment>, String>)>) {
-    let gap = SPREAD / chans.len().max(1) as u32;
-    let sem = Arc::new(Semaphore::new(PER_SITE));
-    let mut set = JoinSet::new();
-    for (i, ch) in chans.into_iter().enumerate() {
-        let (site, sem) = (site.clone(), sem.clone());
-        set.spawn(async move {
-            tokio::time::sleep(gap * i as u32).await;
-            let _slot = sem.acquire().await;
-            let t = now();
-            // A minute ahead in case the NVR's clock runs fast.
-            let r = match tokio::time::timeout(REQUEST_TIMEOUT, site.client.records(ch, t - WINDOW, t + 60)).await {
-                Ok(r) => r.map_err(|e| e.to_string()),
-                Err(_) => Err("timed out".into()),
-            };
-            (ch, r)
-        });
-    }
-    let mut out = Vec::new();
-    while let Some(r) = set.join_next().await {
-        out.extend(r.ok());
-    }
-    (site.cfg.id.clone(), out)
 }
 
 #[cfg(test)]
@@ -228,5 +242,16 @@ mod tests {
         t.retain(|c| c.channel != 1);
         // Back on: first search is history again.
         assert_eq!(t.feed(&cam(1), &[seg(10, 20, true)], 30), None);
+    }
+
+    #[test]
+    fn retries_are_independent_and_catch_up() {
+        let mut failed = Poll { last_success: Some(1000), ..Default::default() };
+        let sibling = Poll::default();
+        for _ in 0..10 { failed.fail(); }
+        assert_eq!(failed.failures, MAX_BACKOFF);
+        assert!(sibling.retry.is_none());
+        assert_eq!(failed.begin(2000), 940);
+        assert_eq!(sibling.begin(2000), 2000 - WINDOW);
     }
 }

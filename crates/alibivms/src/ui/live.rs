@@ -391,7 +391,7 @@ impl LiveView {
     fn arrange(&self) {
         let tiles = self.tiles.borrow();
         for (i, t) in tiles.iter().enumerate() {
-            t.set_enlarged(self.solo.get() == Some(i));
+            t.set_enlarged(self.solo.get() == Some(i), self.solo.get().is_some_and(|solo| solo != i), self.active.get());
         }
         match self.solo.get().and_then(|i| tiles.get(i)) {
             Some(t) => fill_grid(&self.grid, std::slice::from_ref(t)),

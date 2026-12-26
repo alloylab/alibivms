@@ -46,7 +46,7 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     install_icon(&display);
 
-    let (cfg, load_warning) = Config::load();
+    let (cfg, load_warning) = Config::load()?;
     let sites = Sites::default();
     {
         let _rt = rt().enter();
@@ -126,6 +126,9 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     stack.connect_visible_child_name_notify(move |s| {
         let v = s.visible_child_name().map(|n| n.to_string()).unwrap_or_default();
         r.set_visible(v != "downloads");
+        if v == "downloads" && let Some(d) = a.downloads_view.borrow().as_ref() {
+            d.refresh();
+        }
         if let Some(l) = a.live.borrow().clone() {
             l.set_active(v == "live");
         }
@@ -183,7 +186,19 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
         lv.set_fullscreen(full);
         if full {
             sidebar_was.set(sp.shows_sidebar());
-            sp.set_show_sidebar(false);
+            // A kiosk compositor can request fullscreen before the first layout.
+            // Starting the sidebar animation with a zero allocation produces invalid sizes.
+            if sp.width() == 0 {
+                let split = sp.clone();
+                w.add_tick_callback(move |window, _| {
+                    if !window.is_fullscreen() { return glib::ControlFlow::Break; }
+                    if split.width() == 0 { return glib::ControlFlow::Continue; }
+                    split.set_show_sidebar(false);
+                    glib::ControlFlow::Break
+                });
+            } else {
+                sp.set_show_sidebar(false);
+            }
         } else {
             sp.set_show_sidebar(sidebar_was.get());
         }
@@ -235,14 +250,37 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
     // Closing logs out of every NVR and lets audit writes land, in the background with a time
     // limit, then quits; the window hides at once so the app never looks hung.
     let (a, closing) = (app.clone(), Rc::new(Cell::new(false)));
+    let confirmed = Rc::new(Cell::new(false));
     app.window.connect_close_request(move |w| {
         if closing.replace(true) {
+            return glib::Propagation::Stop;
+        }
+        if !confirmed.get() && a.downloads.active_count() > 0 {
+            let dialog = adw::AlertDialog::new(Some("Downloads in progress"), Some("Keep the app open to finish saving your clips or cancel the downloads and quit."));
+            dialog.add_response("stay", "Keep downloading");
+            dialog.add_response("quit", "Cancel downloads and quit");
+            dialog.set_close_response("stay");
+            dialog.set_default_response(Some("stay"));
+            dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+            let (window, closing, confirmed) = (w.clone(), closing.clone(), confirmed.clone());
+            dialog.connect_response(None, move |_, response| {
+                closing.set(false);
+                if response == "quit" {
+                    confirmed.set(true);
+                    window.close();
+                }
+            });
+            dialog.present(Some(w));
             return glib::Propagation::Stop;
         }
         w.set_visible(false);
         let Some(application) = w.application() else { return glib::Propagation::Proceed };
         let (sites, audit) = (a.sites.clone(), a.audit.clone());
+        let downloads = a.downloads.clone();
         let shutdown = async move {
+            if tokio::time::timeout(Duration::from_secs(6), downloads.shutdown()).await.is_err() {
+                tracing::warn!("download cleanup timed out");
+            }
             let r = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(sites.logout_all(), audit.flush()) }).await;
             if r.is_err() {
                 tracing::warn!("logout did not finish in time");
@@ -251,11 +289,14 @@ pub fn build(application: &adw::Application) -> anyhow::Result<Rc<App>> {
         let app2 = application.clone();
         spawn_bg(shutdown, move |()| app2.quit());
         // Even if the runtime is wedged, the app quits.
-        glib::timeout_add_local_once(Duration::from_secs(4), move || application.quit());
+        glib::timeout_add_local_once(Duration::from_secs(10), move || application.quit());
         glib::Propagation::Stop
     });
 
     app.window.present();
+    if crate::vault::local_key() {
+        app.toast("Settings use a private local key because the system keyring was unavailable.");
+    }
     if let Some(w) = load_warning {
         tracing::warn!(message = %w.message(), "config load");
         let t = adw::Toast::builder().title(w.message()).use_markup(false).timeout(0).build();

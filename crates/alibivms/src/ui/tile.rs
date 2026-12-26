@@ -34,6 +34,15 @@ const NO_FIRST_FRAME_AFTER: Duration = Duration::from_secs(30);
 const RETRY_BASE_SECS: u32 = 5;
 const RETRY_MAX_SECS: u32 = 120;
 
+fn reduce_quality(attempt: u32, main: bool, layout: usize, enlarged: bool, reduced: bool) -> bool {
+    // A failed substream must not strand a camera that only serves the main stream.
+    attempt >= 1 && main && layout >= 9 && !enlarged && !reduced
+}
+
+fn retry_delay(attempt: u32) -> u32 {
+    (RETRY_BASE_SECS << attempt.min(8)).min(RETRY_MAX_SECS)
+}
+
 pub type Callback = Box<dyn Fn()>;
 pub type CamCallback = Box<dyn Fn(Cam)>;
 
@@ -93,8 +102,12 @@ pub struct Tile {
     paused: Cell<bool>,
     /// Bumped on every (re)start so late async results for an old request are dropped.
     request: Cell<u64>,
-    /// Live restarts in a row without a frame; sets the wait before the next one.
+    /// Live restarts since the last sustained stretch of video.
     restarts: Cell<u32>,
+    software: Cell<bool>,
+    reduced: Cell<bool>,
+    suspended: Cell<bool>,
+    pending: RefCell<Option<tokio_util::sync::CancellationToken>>,
     /// When the current stream was asked for, and how long the last one took to start.
     started_at: Cell<Option<Instant>>,
     startup: Cell<f64>,
@@ -211,6 +224,10 @@ impl Tile {
             paused: Cell::default(),
             request: Cell::default(),
             restarts: Cell::default(),
+            software: Cell::default(),
+            reduced: Cell::default(),
+            suspended: Cell::default(),
+            pending: RefCell::default(),
             started_at: Cell::default(),
             startup: Cell::default(),
             ready: Cell::default(),
@@ -236,6 +253,8 @@ impl Tile {
                 return;
             }
             if t.mode == Mode::Live {
+                t.reset_quality();
+                t.restarts.set(0);
                 t.play_live();
             }
             if let Some(f) = t.on_stream_toggled.borrow().as_ref() {
@@ -519,6 +538,8 @@ impl Tile {
         if *self.cam.borrow() != cam {
             self.audio.set_active(false);
             self.reset_zoom();
+            self.software.set(false);
+            self.reset_quality();
             self.restarts.set(0);
             self.set_ptz(None);
         }
@@ -579,6 +600,7 @@ impl Tile {
     }
 
     pub fn stop(&self) {
+        if let Some(cancel) = self.pending.borrow_mut().take() { cancel.cancel(); }
         self.request.set(self.request.get() + 1);
         self.ready.set(false);
         self.started_at.set(None);
@@ -595,6 +617,8 @@ impl Tile {
 
     /// Reconnects the stream: live from now, a replay from where it is (or last started).
     pub fn reload(self: &Rc<Self>) {
+        self.software.set(false);
+        self.reset_quality();
         self.restarts.set(0);
         match self.mode {
             Mode::Live => self.play_live(),
@@ -606,9 +630,15 @@ impl Tile {
         }
     }
 
+    fn reset_quality(&self) {
+        self.reduced.set(false);
+        self.hd.set_label("HD");
+    }
+
     pub fn play_live(self: &Rc<Self>) {
+        if self.suspended.get() { return; }
         let Some(cam) = self.cam.borrow().clone() else { return };
-        let stream = self.stream();
+        let stream = if self.reduced.get() { Stream::Sub } else { self.stream() };
         let ch = cam.channel;
         self.start(cam, move |site| async move { site.client.live_stream_url(ch, stream).await }, true, None);
     }
@@ -628,7 +658,13 @@ impl Tile {
     fn restart_live_later(self: &Rc<Self>, error: Option<&str>) {
         let n = self.restarts.get();
         self.restarts.set(n.saturating_add(1));
-        let delay = (RETRY_BASE_SECS << n.min(8)).min(RETRY_MAX_SECS);
+        let delay = retry_delay(n);
+        if reduce_quality(n, self.stream() == Stream::Main, self.app.cfg.borrow().layout, self.restore.is_visible(), self.reduced.get()) {
+            self.reduced.set(true);
+            self.hd.set_label("HD → SD");
+        } else if self.reduced.get() {
+            self.reset_quality();
+        }
         match error {
             Some(msg) => {
                 self.set_state(msg, true, false);
@@ -641,6 +677,9 @@ impl Tile {
         self.request.set(req);
         glib::timeout_add_seconds_local_once(delay, move || {
             if let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) {
+                if let Some(site) = t.cam.borrow().as_ref().and_then(|cam| t.app.sites.get(&cam.site)) {
+                    site.live_restarts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 t.play_live();
             }
         });
@@ -661,11 +700,18 @@ impl Tile {
         };
         self.set_state("", false, true);
         let weak = Rc::downgrade(self);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        *self.pending.borrow_mut() = Some(cancel.clone());
         let fetch = async move {
+            let _slot = site.stream_starts.acquire().await.map_err(|e| e.to_string())?;
             let u = url(site.clone()).await.map_err(|e| format!("NVR: {e}"))?;
             site.media(u, None, false).await.map_err(|e| format!("{e:#}"))
         };
-        spawn_bg(fetch, move |r| {
+        let bounded = async move {
+            cancel.run_until_cancelled(tokio::time::timeout(Duration::from_secs(60), fetch)).await
+                .ok_or_else(|| "cancelled".to_string())?.map_err(|_| "stream setup timed out".to_string())?
+        };
+        spawn_bg(bounded, move |r| {
             let Some(t) = weak.upgrade() else { return };
             if t.request.get() != req {
                 return;
@@ -675,7 +721,7 @@ impl Tile {
                 Err(e) => return t.fail(&e, live),
             };
             let weak2 = Rc::downgrade(&t);
-            let player = Player::new(&media.url, &media.creds, live, move |ev| {
+            let player = Player::new(&media.url, &media.creds, live, t.software.get(), move |ev| {
                 let Some(t) = weak2.upgrade() else { return };
                 if t.request.get() != req {
                     return;
@@ -712,12 +758,13 @@ impl Tile {
     fn watch_for_freeze(self: &Rc<Self>, req: u64) {
         let weak = Rc::downgrade(self);
         let (mut seen, mut since) = (0u64, Instant::now());
+        let mut first_frame = None;
         glib::timeout_add_local(Duration::from_secs(2), move || {
             let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else { return glib::ControlFlow::Break };
             let Some(frames) = t.player.borrow().as_ref().map(|p| p.frames()) else { return glib::ControlFlow::Break };
             if frames != seen {
-                if seen == 0 {
-                    // Video is flowing: the next failure starts the back-off from scratch.
+                if first_frame.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(20) {
+                    // Short bursts during a flapping connection should not reset backoff.
                     t.restarts.set(0);
                 }
                 (seen, since) = (frames, Instant::now());
@@ -729,8 +776,25 @@ impl Tile {
             }
             let cam = t.cam.borrow().clone();
             tracing::warn!(site = ?cam.as_ref().map(|c| &c.site), channel = ?cam.as_ref().map(|c| c.channel), frames, "live stream frozen, restarting");
-            t.restart_live_later(None);
+            let hardware = t.player.borrow().as_ref().is_some_and(Player::uses_hardware);
+            if hardware && !t.software.get() {
+                t.retry_software(true);
+            } else {
+                t.restart_live_later(None);
+            }
             glib::ControlFlow::Break
+        });
+    }
+
+    fn retry_software(self: &Rc<Self>, live: bool) {
+        self.software.set(true);
+        let resume = self.wall_time().map(|v| v as i64).or(self.last_replay.get());
+        let weak = Rc::downgrade(self);
+        let req = self.request.get().wrapping_add(1);
+        self.request.set(req);
+        glib::idle_add_local_once(move || {
+            let Some(t) = weak.upgrade().filter(|t| t.request.get() == req) else { return };
+            if live { t.play_live(); } else if let Some(start) = resume { t.play_replay(start); }
         });
     }
 
@@ -770,6 +834,7 @@ impl Tile {
             }
             Event::Buffering(p) if p < 100 => self.set_state(&format!("Buffering {p}%"), false, true),
             Event::Buffering(_) => self.set_status("", false),
+            Event::HardwareFailed => self.retry_software(live),
             Event::Error(msg) => {
                 self.live_badge.set_visible(false);
                 // Cameras and NVRs drop streams now and then: live retries after a while.
@@ -887,8 +952,15 @@ impl Tile {
     }
 
     /// Shown alone in Live: offer the way back to the grid.
-    pub fn set_enlarged(&self, enlarged: bool) {
+    pub fn set_enlarged(self: &Rc<Self>, enlarged: bool, hidden: bool, active: bool) {
         self.restore.set_visible(enlarged);
+        let was_suspended = self.suspended.replace(hidden);
+        if hidden && !was_suspended {
+            self.stop();
+        } else if !hidden && active && (was_suspended || (enlarged && self.reduced.get())) {
+            if enlarged { self.reset_quality(); }
+            self.play_live();
+        }
     }
 
     pub fn set_selected(&self, selected: bool) {
@@ -991,24 +1063,25 @@ fn ptz_button(link: &Rc<PtzLink>, action: PtzAction, label: &str, speed: &gtk::S
     // this one without its release.
     let press = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
     {
-        let (link, speed, b) = (link.clone(), speed.clone(), b.clone());
+        let (link, speed, b) = (link.clone(), speed.clone(), b.downgrade());
         press.connect_pressed(move |g, _, _, _| {
             g.set_state(gtk::EventSequenceState::Claimed);
+            let Some(b) = b.upgrade() else { return };
             b.set_state_flags(gtk::StateFlags::ACTIVE, false);
             link.start(action, speed.value() as u8);
         });
     }
     {
-        let (link, b) = (link.clone(), b.clone());
+        let (link, b) = (link.clone(), b.downgrade());
         press.connect_released(move |_, _, _, _| {
-            b.unset_state_flags(gtk::StateFlags::ACTIVE);
+            if let Some(b) = b.upgrade() { b.unset_state_flags(gtk::StateFlags::ACTIVE); }
             link.release();
         });
     }
     {
-        let (link, b) = (link.clone(), b.clone());
+        let (link, b) = (link.clone(), b.downgrade());
         press.connect_cancel(move |_, _| {
-            b.unset_state_flags(gtk::StateFlags::ACTIVE);
+            if let Some(b) = b.upgrade() { b.unset_state_flags(gtk::StateFlags::ACTIVE); }
             link.release();
         });
     }
@@ -1032,6 +1105,12 @@ struct PtzLink {
     moving: Cell<Option<PtzAction>>,
     /// The last motion started, which the stop button ends.
     last: Cell<Option<PtzAction>>,
+}
+
+impl Drop for PtzLink {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl PtzLink {
@@ -1096,4 +1175,21 @@ impl PtzLink {
         self.moving.set(None);
         self.send(PtzCmd::Stop(self.last.get()));
     }
+}
+
+#[test]
+fn reconnect_backoff_is_bounded() {
+    assert_eq!(retry_delay(0), 5);
+    assert_eq!(retry_delay(1), 10);
+    assert_eq!(retry_delay(u32::MAX), 120);
+}
+
+#[test]
+fn only_reduce_an_unstable_hd_grid_stream() {
+    assert!(!reduce_quality(0, true, 16, false, false));
+    assert!(reduce_quality(1, true, 9, false, false));
+    assert!(!reduce_quality(2, true, 9, false, true));
+    assert!(!reduce_quality(2, true, 9, true, false));
+    assert!(!reduce_quality(2, true, 4, false, false));
+    assert!(!reduce_quality(2, false, 16, false, false));
 }

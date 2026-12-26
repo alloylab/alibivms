@@ -1,0 +1,67 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked -p lapi
+
+  desktop:
+    runs-on: ubuntu-latest
+    container: rust:slim-trixie
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GTK and GStreamer
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends pkg-config ffmpeg libgtk-4-dev libadwaita-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: cargo test --locked -p alibivms
+      - name: Repeat concurrent export and shutdown checks
+        run: |
+          for i in $(seq 1 20); do
+            cargo test --locked -p alibivms -- concurrent_publication writes_and_rotates cancels_and_reaps
+          done
+      - name: Exercise real MP4 exports and live reconnects
+        env:
+          ALIBI_SOAK_SECONDS: '65'
+        run: cargo test --locked -p alibivms -- --ignored --nocapture
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install gtk4 libadwaita gstreamer ffmpeg
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p alibivms verifies_real_mp4 -- --ignored
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+      - name: Install native packages
+        run: |
+          pkgs="rust pkgconf gtk4 libadwaita gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav ffmpeg"
+          pacman -S --needed --noconfirm $(for p in $pkgs; do echo "$MINGW_PACKAGE_PREFIX-$p"; done)
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p alibivms verifies_real_mp4 -- --ignored

@@ -55,6 +55,7 @@ pub struct PlaybackView {
     day_end: Cell<i64>,
     /// Visible part of the timeline, in UTC seconds.
     view: Cell<(f64, f64)>,
+    record_generation: Cell<u64>,
     records: RefCell<HashMap<Cam, Vec<RecordSegment>>>,
     cursor: Cell<Option<f64>>,
     pub range: Cell<Option<(i64, i64)>>,
@@ -161,6 +162,7 @@ impl PlaybackView {
             day: Cell::new(today),
             day_end: Cell::new(next_day(today)),
             view: Cell::new((today as f64, next_day(today) as f64)),
+            record_generation: Cell::default(),
             records: RefCell::default(),
             cursor: Cell::new(None),
             range: Cell::new(None),
@@ -371,6 +373,8 @@ impl PlaybackView {
     }
 
     fn load_records(self: &Rc<Self>) {
+        let generation = self.record_generation.get().wrapping_add(1);
+        self.record_generation.set(generation);
         self.records.borrow_mut().clear();
         self.update_motion_count();
         self.timeline.queue_draw();
@@ -380,7 +384,7 @@ impl PlaybackView {
             let (w, cam2, ch) = (Rc::downgrade(self), cam.clone(), cam.channel);
             spawn_bg(async move { site.client.records(ch, day, end).await }, move |r| {
                 let Some(v) = w.upgrade() else { return };
-                if v.day.get() != day {
+                if v.record_generation.get() != generation || v.day.get() != day || !v.selection.borrow().contains(&cam2) {
                     return;
                 }
                 match r {
@@ -489,7 +493,8 @@ impl PlaybackView {
     /// The first recorded instant at or after `t` across the chosen cameras.
     fn snap_to_recording(&self, t: f64) -> f64 {
         let mut best: Option<f64> = None;
-        for segs in self.records.borrow().values() {
+        let records = self.records.borrow();
+        for segs in self.selection.borrow().iter().filter_map(|cam| records.get(cam)) {
             for s in segs {
                 if (s.end as f64) <= t {
                     continue;
@@ -502,7 +507,8 @@ impl PlaybackView {
     }
 
     fn first_recording(&self) -> f64 {
-        self.records.borrow().values().flatten().map(|s| s.begin as f64).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b)))).unwrap_or(self.day.get() as f64)
+        let records = self.records.borrow();
+        self.selection.borrow().iter().filter_map(|cam| records.get(cam)).flatten().map(|s| s.begin as f64).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b)))).unwrap_or(self.day.get() as f64)
     }
 
     pub fn seek(self: &Rc<Self>, t: f64) {

@@ -109,6 +109,16 @@ pub fn site(app: &Rc<App>, site_id: &str) {
         st.error.as_deref().unwrap_or("none"),
         st.time_zone.as_deref().unwrap_or("?"),
     );
+    text.push_str(&format!("Automatic live restarts: {}\n", site.live_restarts.load(std::sync::atomic::Ordering::Relaxed)));
+    for (channel, timestamp) in site.motion_searches.read().unwrap().iter() {
+        text.push_str(&format!("Channel {channel} last successful motion search: {} s ago\n", (crate::sites::now() - timestamp).max(0)));
+    }
+    for job in app.downloads.list().into_iter().filter(|j| j.site == site_id && j.path.is_none() && j.error.is_none()) {
+        if matches!(job.status, crate::download::Status::Running | crate::download::Status::Queued) {
+            text.push_str(&format!("Download {}: {}\n", job.id, job.phase));
+        }
+    }
+    text.push_str(&format!("Active export processes across all sites: {}\n", crate::download::process_count()));
     if let Some(d) = &st.device {
         text.push_str(&format!("NVR: {} · model {} · firmware {} · serial {}\n", d.device_name, d.device_model, d.firmware_version, d.serial_number));
     }

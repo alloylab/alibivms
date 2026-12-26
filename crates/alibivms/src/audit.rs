@@ -71,7 +71,8 @@ impl Audit {
             tokio::fs::rename(&*self.path, self.path.with_extension("log.1")).await?;
         }
         let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(&*self.path).await?;
-        f.write_all(line.as_bytes()).await
+        f.write_all(line.as_bytes()).await?;
+        f.flush().await
     }
 
     /// Waits for every write recorded so far. Call before quitting, under a timeout.
@@ -99,7 +100,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(r#""action":"test""#) && text.contains(r#""site":"hq""#) && text.ends_with('\n'));
         assert_eq!(std::fs::metadata(dir.join("audit.log.1")).unwrap().len(), MAX_BYTES);
-        assert!(audit.pending.lock().unwrap().is_empty() || audit.pending.lock().unwrap().iter().all(|t| t.is_finished()));
+        assert!(audit.pending.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

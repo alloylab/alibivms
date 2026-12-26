@@ -3,6 +3,25 @@
 All notable changes to Alibi VMS. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+- Exported camera clips include channel numbers. Concurrent downloads preserve existing files, even when their names match.
+- Closing the app during a download offers to keep it running or cancel it. On startup, the app cleans up partial files left by interrupted exports.
+- Motion searches retry each camera independently. Switching cameras ignores late playback results.
+- PTZ controls release their background workers when removed. Malformed RTSP messages have size limits.
+- Shutdown waits for buffered audit writes to finish.
+
+### Changed
+- Profiles with credentials are encrypted on upgrade. Use settings export to migrate to another machine or an older version.
+- Cameras appear before optional recorder metadata loads. Each site starts up to four streams concurrently.
+- Enlarging a tile suspends the other feeds. Large grids try SD after repeated HD failures, and a failing hardware decoder can switch to software.
+
+### Added
+- The Downloads view restores up to 100 completed jobs and warns about clip duration and decode problems.
+- Rotating application and panic logs record source locations without dynamic error fields.
+- Site diagnostics show live restarts, motion search times, export phases and the number of export processes.
+
 ## [0.1.6] - 2026-11-05
 
 ### Fixed

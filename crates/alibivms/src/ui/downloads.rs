@@ -98,6 +98,7 @@ impl DownloadsView {
         let w = Rc::downgrade(&view);
         glib::timeout_add_local(Duration::from_millis(1000), move || {
             let Some(v) = w.upgrade() else { return glib::ControlFlow::Break };
+            if v.app.current_view() != "downloads" { return glib::ControlFlow::Continue; }
             v.refresh();
             let t = v.ticks.get().wrapping_add(1);
             v.ticks.set(t);
@@ -106,7 +107,7 @@ impl DownloadsView {
             }
             glib::ControlFlow::Continue
         });
-        view.refresh();
+        view.check_files();
         view
     }
 
@@ -133,7 +134,7 @@ impl DownloadsView {
                     let mut present = v.present.borrow_mut();
                     r.into_iter().fold(false, |acc, (id, ok)| present.insert(id, ok).is_none_or(|was| was != ok) || acc)
                 };
-                if changed {
+                if changed && v.app.current_view() == "downloads" {
                     v.refresh();
                 }
             },
@@ -147,7 +148,7 @@ impl DownloadsView {
 
     /// Number of jobs still working, for the tab badge.
     pub fn active_count(&self) -> usize {
-        self.app.downloads.list().iter().filter(|j| matches!(j.status, Status::Queued | Status::Running)).count()
+        self.app.downloads.active_count()
     }
 
     pub fn refresh(self: &Rc<Self>) {

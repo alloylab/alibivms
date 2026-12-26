@@ -53,8 +53,17 @@ a site by NVR address, username and password and press **Test connection**.
   that moment, or drag across it to pick a range and press **Download…**.
 - **Downloads:** shows progress and saved files.
 
-Hardware video decoding (VA-API, NVDEC, Direct3D or VideoToolbox) is used automatically when
-available. Decoding full-resolution H.265 in software needs a strong CPU.
+Hardware video decoding (VA-API, NVDEC, Direct3D or VideoToolbox) is preferred. If a hardware
+decoder reports an error, that tile retries in software. A frozen live hardware stream also
+tries software. Retry or F5 gives hardware another chance.
+
+Enlarging a camera suspends the other tiles. In a 9- or 16-tile grid, an HD stream that repeatedly
+fails tries SD. The tile displays **HD → SD** while reduced. Enlarge it or use Retry to return
+to HD. The saved wall keeps its original quality selection.
+
+After export, the app checks the video duration and samples frames near the beginning and end.
+Review warnings before relying on a clip. These checks do not verify every frame. Downloads
+restores the 100 most recent completed jobs at startup. Clearing the list keeps the actual clips.
 
 ### PTZ detection
 
@@ -73,9 +82,21 @@ be added to the list.
 | Audit log | `~/.local/share/alibivms/` | `%APPDATA%\alibivms\` | `~/Library/Application Support/alibivms/` |
 | Thumbnails | `~/.cache/alibivms/` | `%LOCALAPPDATA%\alibivms\` | `~/Library/Caches/alibivms/` |
 
-The Flatpak keeps these under `~/.var/app/io.github.alloylab.alibivms/` instead. The settings
-file holds NVR passwords and is readable only by you. Every download and site change is written to
-the audit log.
+The Flatpak keeps these under `~/.var/app/io.github.alloylab.alibivms/` instead. The audit log
+records downloads and site changes. Its directory also contains download history and rotating
+`application.log` and `crash.log` files. These diagnostic logs record event locations and panic
+locations. They omit dynamic error fields and panic messages.
+
+**Back up settings before upgrading or moving machines.** Use the app's settings export.
+Exports omit credentials by default. If you explicitly include credentials, the exported JSON
+contains readable passwords and sign-in hashes. Store it securely.
+
+On first opening an existing profile with credentials, Alibi VMS encrypts the local settings
+file in place. The file keeps its original `config.json` name. Older builds cannot read it.
+The encryption key is kept in the system keyring when available. If the keyring is unavailable
+during setup, the app uses `settings.key` in the audit log directory and displays a notice.
+Anyone who obtains both files can read the settings. Keep the key available. A missing key
+or failed authentication prevents startup and preserves the original file.
 
 ## Build from source
 
@@ -90,6 +111,20 @@ cargo run --release -p alibivms
 
 `scripts/install-desktop.sh` installs a build for the current user: the binary goes to
 `~/.local/bin`, and the launcher and icon go under `~/.local/share`.
+
+## Stability tests
+
+Run `cargo test --locked --workspace` for the normal suite, including loopback RTSP interruption
+tests. Run `cargo test --locked -p alibivms verifies_real_mp4 -- --ignored` with FFmpeg and FFprobe
+on PATH to check an actual export fixture.
+
+The following headless test runs four synthetic JPEG-over-RTP decode paths for 24 hours.
+It recreates one path every 30 seconds and logs decoded frames and Linux resident memory.
+Set `ALIBI_SOAK_SECONDS=65` for a quick check.
+
+```sh
+cargo test --locked -p alibivms live_decoder_soak -- --ignored --nocapture
+```
 
 ## Releasing
 

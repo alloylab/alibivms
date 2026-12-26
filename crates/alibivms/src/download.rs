@@ -7,13 +7,13 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicU8, AtomicUsize, Ordering}},
     time::Duration,
 };
 
 use anyhow::{Context, bail};
 use lapi::Stream;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncBufReadExt, process::Command, time::Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -23,7 +23,7 @@ use crate::sites::{Site, Sites, now};
 /// Below this an output file holds no usable video.
 const MIN_SIZE: u64 = 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Queued,
@@ -33,7 +33,7 @@ pub enum Status {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelProgress {
     pub channel: u32,
     pub name: String,
@@ -49,13 +49,13 @@ pub struct ChannelProgress {
 }
 
 /// One MP4 inside a finished zip.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ZipEntry {
     pub name: String,
     pub size: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobView {
     pub id: Uuid,
     pub site: String,
@@ -64,6 +64,8 @@ pub struct JobView {
     pub end: i64,
     pub stream: Stream,
     pub status: Status,
+    #[serde(skip)]
+    pub phase: &'static str,
     pub channels: Vec<ChannelProgress>,
     pub error: Option<String>,
     /// Final location once ready.
@@ -83,9 +85,22 @@ pub struct Job {
     dir: PathBuf,
     req: Request,
     cancel: CancellationToken,
+    publication: AtomicU8,
 }
 
+const ACTIVE: u8 = 0;
+const CANCELLED: u8 = 1;
+const PUBLISHING: u8 = 2;
+
 impl Job {
+    fn cancel(&self) -> bool {
+        if self.publication.compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return false;
+        }
+        self.cancel.cancel();
+        true
+    }
+
     pub fn view(&self) -> JobView {
         self.view.lock().unwrap().clone()
     }
@@ -106,6 +121,9 @@ impl Job {
 
 #[derive(Clone)]
 pub struct Downloads {
+    workers: Arc<Mutex<Option<Vec<tokio::task::JoinHandle<()>>>>>,
+    history: PathBuf,
+    restored: Arc<Mutex<HashMap<Uuid, JobView>>>,
     jobs: Arc<Mutex<HashMap<Uuid, Arc<Job>>>>,
     root: PathBuf,
     ffmpeg: PathBuf,
@@ -132,15 +150,12 @@ pub struct Request {
 impl Downloads {
     pub fn new(root: PathBuf, ffmpeg: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        // Anything left over from a previous run is orphaned.
-        for e in std::fs::read_dir(&root)?.flatten() {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
+        recover_parts(&root)?;
         let ffprobe = sibling(&ffmpeg, &format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
-        // Jobs are not kept across runs, so neither are their thumbnails.
+        let history = root.with_file_name("download-history");
         let thumbs = dirs::cache_dir().unwrap_or_else(|| root.join("cache")).join("alibivms").join("clips");
-        let _ = std::fs::remove_dir_all(&thumbs);
-        Ok(Self { jobs: Arc::default(), root, ffmpeg, ffprobe, thumbs })
+        let restored = Arc::new(Mutex::new(load_history(&history, &thumbs)));
+        Ok(Self { history, restored, workers: Arc::new(Mutex::new(Some(Vec::new()))), jobs: Arc::default(), root, ffmpeg, ffprobe, thumbs })
     }
 
     pub fn get(&self, id: Uuid) -> Option<Arc<Job>> {
@@ -149,11 +164,18 @@ impl Downloads {
 
     pub fn list(&self) -> Vec<JobView> {
         let mut v: Vec<_> = self.jobs.lock().unwrap().values().map(|j| j.view()).collect();
+        v.extend(self.restored.lock().unwrap().values().cloned());
         v.sort_by_key(|j| std::cmp::Reverse(j.created));
         v
     }
 
-    pub async fn start(&self, sites: &Sites, req: Request) -> anyhow::Result<JobView> {
+    pub async fn start(&self, sites: &Sites, mut req: Request) -> anyhow::Result<JobView> {
+        let mut workers = self.workers.lock().unwrap();
+        let workers = workers.as_mut().context("downloads are shutting down")?;
+        workers.retain(|w| !w.is_finished());
+        let mut seen = std::collections::HashSet::new();
+        req.channels.retain(|id| seen.insert(*id));
+        anyhow::ensure!(!req.channels.is_empty() && req.end > req.begin, "invalid clip range or camera selection");
         let site = sites.get(&req.site).context("unknown site")?;
         let scale = req.scale.max(1);
         let id = Uuid::new_v4();
@@ -174,6 +196,7 @@ impl Downloads {
                 end: req.end,
                 stream: req.stream,
                 status: Status::Queued,
+                phase: "queued",
                 channels,
                 error: None,
                 path: None,
@@ -186,15 +209,25 @@ impl Downloads {
             dir: self.root.join(id.to_string()),
             req,
             cancel: CancellationToken::new(),
+            publication: AtomicU8::new(ACTIVE),
         });
         self.jobs.lock().unwrap().insert(id, job.clone());
         let this = self.clone();
         let j = job.clone();
         // `run` notices cancellation itself rather than being dropped mid-way, so the file
         // copies and the zip writer it runs on blocking threads are over before the job dir goes.
-        tokio::spawn(async move {
+        workers.push(tokio::spawn(async move {
             match this.run(&site, &j, scale).await {
-                Ok(()) => j.update(|v| v.status = Status::Ready),
+                Ok(()) => {
+                    let mut view = j.view();
+                    view.status = Status::Ready;
+                    let history = this.history.clone();
+                    let saved = tokio::task::spawn_blocking(move || save_history(&history, &view)).await;
+                    if !matches!(saved, Ok(Ok(()))) {
+                        tracing::warn!("could not save download history");
+                    }
+                    j.update(|v| v.status = Status::Ready);
+                }
                 Err(_) if j.cancel.is_cancelled() => {
                     j.update(|v| v.status = Status::Cancelled);
                     let _ = tokio::fs::remove_dir_all(&j.dir).await;
@@ -208,17 +241,27 @@ impl Downloads {
                     let _ = tokio::fs::remove_dir_all(&j.dir).await;
                 }
             }
-        });
+        }));
         Ok(job.view())
     }
 
     pub fn cancel(&self, id: Uuid) -> bool {
-        match self.get(id) {
-            Some(j) => {
-                j.cancel.cancel();
-                true
+        self.get(id).is_some_and(|j| j.cancel())
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.jobs.lock().unwrap().values().filter(|j| matches!(j.view.lock().unwrap().status, Status::Running | Status::Queued)).count()
+    }
+
+    pub async fn shutdown(&self) {
+        let workers = self.workers.lock().unwrap().take().unwrap_or_default();
+        for job in self.jobs.lock().unwrap().values() {
+            job.cancel();
+        }
+        for worker in workers {
+            if let Err(e) = worker.await {
+                tracing::warn!(%e, "download worker failed");
             }
-            None => false,
         }
     }
 
@@ -230,23 +273,22 @@ impl Downloads {
     /// Forgets one finished job; the saved file stays.
     pub fn remove(&self, id: Uuid) {
         let mut jobs = self.jobs.lock().unwrap();
-        if jobs.get(&id).is_some_and(|j| !matches!(j.view().status, Status::Queued | Status::Running))
-            && let Some(t) = jobs.remove(&id).and_then(|j| j.view().thumb)
-        {
-            let _ = std::fs::remove_file(t);
+        if jobs.get(&id).is_some_and(|j| matches!(j.view().status, Status::Queued | Status::Running)) {
+            return;
+        }
+        if jobs.remove(&id).is_some() || self.restored.lock().unwrap().remove(&id).is_some() {
+            let _ = std::fs::remove_file(self.thumbs.join(format!("{id}.png")));
+            let _ = std::fs::remove_file(self.history.join(format!("{id}.json")));
         }
     }
 
     /// Forgets finished jobs (the files themselves stay where they were saved).
     pub fn clear_finished(&self) {
-        self.jobs.lock().unwrap().retain(|_, j| {
-            let v = j.view();
-            let keep = matches!(v.status, Status::Queued | Status::Running);
-            if let Some(t) = v.thumb.filter(|_| !keep) {
-                let _ = std::fs::remove_file(t);
+        for v in self.list() {
+            if !matches!(v.status, Status::Queued | Status::Running) {
+                self.remove(v.id);
             }
-            keep
-        });
+        }
     }
 
     async fn run(&self, site: &Site, job: &Job, scale: u32) -> anyhow::Result<()> {
@@ -254,15 +296,10 @@ impl Downloads {
         let view = job.view();
         let mut outputs = Vec::new();
         for (idx, ch) in view.channels.iter().enumerate() {
+            job.update(|v| v.phase = "waiting for recorder");
             let _slot = job.until_cancelled(async { Ok(site.download_slots.acquire().await?) }).await?;
-            job.update(|v| v.status = Status::Running);
-            let base = format!(
-                "{}_{}_{}",
-                sanitize(&site.cfg.id),
-                sanitize(&ch.name),
-                stamp(view.begin)
-            );
-            let out = job.dir.join(format!("{base}.mp4"));
+            job.update(|v| { v.status = Status::Running; v.phase = "capturing"; });
+            let out = job.dir.join(clip_name(&site.cfg.id, ch.channel, &ch.name, view.begin));
             let r = self.pull_channel(site, job, idx, ch.channel, view.begin, view.end, view.stream, scale, &out).await;
             match r {
                 Ok(()) => {
@@ -291,9 +328,10 @@ impl Downloads {
             bail!("cancelled");
         }
         // Describe the clip while the MP4s are still loose; a missing thumbnail is not an error.
-        let duration = self.probe_duration(&outputs[0]).await.ok();
+        job.update(|v| v.phase = "inspecting clip");
+        let duration = self.probe_duration(&outputs[0], &job.cancel).await.ok();
         let thumb = self.thumbs.join(format!("{}.png", view.id));
-        let thumb = self.grab_frame(&outputs[0], &thumb, duration.unwrap_or(0.0)).await.ok().map(|()| thumb);
+        let thumb = self.grab_frame(&outputs[0], &thumb, duration.unwrap_or(0.0), &job.cancel).await.ok().map(|()| thumb);
         let mut entries = Vec::new();
         if outputs.len() > 1 {
             for o in &outputs {
@@ -309,30 +347,18 @@ impl Downloads {
         let file = if outputs.len() == 1 {
             outputs.pop().unwrap()
         } else {
+            job.update(|v| v.phase = "creating ZIP");
             let zip_path = job.dir.join(format!("{}_{}_{}cams.zip", sanitize(&site.cfg.id), stamp(view.begin), outputs.len()));
             let (zp, cancel) = (zip_path.clone(), job.cancel.clone());
             tokio::task::spawn_blocking(move || write_zip(&zp, &outputs, &cancel)).await??;
             zip_path
         };
         let size = tokio::fs::metadata(&file).await?.len();
+        job.update(|v| v.phase = "saving");
         let dest = &job.req.dest;
         tokio::fs::create_dir_all(dest).await.with_context(|| format!("creating {}", dest.display()))?;
-        let final_path = unique_path(&dest.join(file.file_name().unwrap()));
-        if tokio::fs::rename(&file, &final_path).await.is_err() {
-            // Different filesystem: copy to a `.part` next to the destination, then rename, so a
-            // cancelled or failed copy never leaves a half file under the final name.
-            let part = unique_path(&final_path.with_file_name(format!("{}.part", final_path.file_name().unwrap().to_string_lossy())));
-            let (src, dst, cancel) = (file.clone(), part.clone(), job.cancel.clone());
-            let copied = tokio::task::spawn_blocking(move || copy_file(&src, &dst, &cancel)).await?;
-            let moved = match copied {
-                Ok(()) => tokio::fs::rename(&part, &final_path).await.map_err(anyhow::Error::from),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = moved {
-                let _ = tokio::fs::remove_file(&part).await;
-                return Err(e).with_context(|| format!("saving to {}", final_path.display()));
-            }
-        }
+        let job_copy = self.get(view.id).context("missing download")?;
+        let final_path = tokio::task::spawn_blocking(move || publish(&file, &job_copy)).await??;
         let _ = tokio::fs::remove_dir_all(&job.dir).await;
         job.update(|v| {
             v.path = Some(final_path);
@@ -362,7 +388,7 @@ impl Downloads {
         // Once something is on disk it is kept: starting over would most likely stop at the same
         // place, and the user can see what was saved.
         let mut scale = scale;
-        let warning = loop {
+        let (warning, captured) = loop {
             let media = job.until_cancelled(site.media(url.clone(), Some(scale), true)).await?;
             let c = self.capture(&media.url, &raw, duration, &job.cancel, |p, s| {
                 job.update(|v| {
@@ -375,7 +401,7 @@ impl Downloads {
                 bail!("cancelled");
             }
             match c.verdict(duration) {
-                Ok(w) => break w,
+                Ok(w) => break (w, c.secs),
                 Err(e) if scale > 1 => {
                     tracing::warn!(channel, scale, error = %e, "fast pull got nothing, retrying at real time");
                     scale = 1;
@@ -390,7 +416,18 @@ impl Downloads {
             v.channels[idx].speed = None;
             v.channels[idx].warning = warning;
         });
-        job.until_cancelled(self.finalize(&raw, out)).await?;
+        job.update(|v| v.phase = "remuxing");
+        self.finalize(&raw, out, &job.cancel).await?;
+        job.update(|v| v.phase = "checking saved video");
+        let checked = match self.verify_clip(out, captured, &job.cancel).await {
+            Ok(warning) => warning,
+            Err(e) if job.cancel.is_cancelled() => return Err(e),
+            // A player on another machine may support a codec that our verifier cannot decode.
+            Err(e) => Some(format!("Unverified clip: {e}")),
+        };
+        if let Some(warning) = checked {
+            job.update(|v| v.channels[idx].warning = Some(warning));
+        }
         let _ = tokio::fs::remove_file(&raw).await;
         Ok(())
     }
@@ -410,6 +447,7 @@ impl Downloads {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn().context("starting ffmpeg")?;
+        let _process = ProcessGuard::new();
         let stderr = child.stderr.take().unwrap();
         let errors = tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(stderr).lines();
@@ -427,6 +465,7 @@ impl Downloads {
         // Until the pull rate is known, allow for the NVR ignoring `Scale` and sending at real
         // time; after a few reports the budget follows the rate actually seen.
         let mut deadline = Instant::now() + Duration::from_secs_f64(duration * 1.5 + 60.0);
+        let hard_deadline = deadline;
         let stall = Duration::from_secs(30);
         let mut last_progress = Instant::now();
         let (mut secs, mut speed, mut reports) = (0.0f64, None, 0u32);
@@ -448,15 +487,18 @@ impl Downloads {
                 Ok(Err(e)) => return Err(e.into()),
                 Ok(Ok(Some(l))) => match progress_line(&l) {
                     Some(Progress::Time(t)) => {
-                        last_progress = Instant::now();
-                        secs = t;
+                        if t.is_finite() && t > secs {
+                            last_progress = Instant::now();
+                            secs = t;
+                        }
                     }
                     Some(Progress::Speed(s)) => speed = s,
                     Some(Progress::Report) => {
                         reports += 1;
                         progress((secs / duration).clamp(0.0, 1.0) as f32, speed);
                         if reports >= 3 && let Some(s) = speed {
-                            deadline = Instant::now() + Duration::from_secs_f64((duration - secs).max(0.0) / s as f64 * 2.0 + 30.0);
+                            let budget = (duration - secs).max(0.0) / s as f64 * 2.0 + 30.0;
+                            deadline = hard_deadline.min(Instant::now() + Duration::from_secs_f64(budget.min(duration * 1.5 + 60.0)));
                         }
                     }
                     None => {}
@@ -466,7 +508,19 @@ impl Downloads {
         if stopped.is_some() {
             let _ = child.start_kill();
         }
-        let status = child.wait().await?;
+        let status = tokio::select! {
+            r = child.wait() => r?,
+            _ = cancel.cancelled() => {
+                stopped = Some("cancelled".into());
+                let _ = child.start_kill();
+                child.wait().await?
+            }
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                stopped = Some("ffmpeg did not exit".into());
+                let _ = child.start_kill();
+                child.wait().await?
+            }
+        };
         let stderr = errors.await.unwrap_or_default();
         let size = tokio::fs::metadata(raw).await.map(|m| m.len()).unwrap_or(0);
         let clean = status.success() && stopped.is_none();
@@ -475,8 +529,8 @@ impl Downloads {
 
     /// Remuxes to MP4: video copied, audio converted to AAC (MP4 cannot carry G.711), H.265
     /// tagged `hvc1` so Apple players accept it, and the index moved to the front.
-    async fn finalize(&self, raw: &Path, out: &Path) -> anyhow::Result<()> {
-        let codec = self.probe_codec(raw).await.unwrap_or_default();
+    async fn finalize(&self, raw: &Path, out: &Path, cancel: &CancellationToken) -> anyhow::Result<()> {
+        let codec = self.probe_codec(raw, cancel).await.unwrap_or_default();
         let mut cmd = tool(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(raw)
@@ -485,48 +539,62 @@ impl Downloads {
             cmd.args(["-tag:v", "hvc1"]);
         }
         cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(out).kill_on_drop(true);
-        let o = cmd.output().await.context("running ffmpeg remux")?;
+        let o = run_tool(&mut cmd, cancel, 1800).await?;
         if !o.status.success() {
             bail!("remux failed: {}", String::from_utf8_lossy(&o.stderr).trim());
         }
         Ok(())
     }
 
-    async fn probe_duration(&self, file: &Path) -> anyhow::Result<f64> {
-        let o = tool(&self.ffprobe)
-            .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
-            .arg(file)
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout).trim().parse()?)
+    // Decode one frame near each end. A successful remux alone does not prove there is video.
+    async fn verify_clip(&self, file: &Path, captured: f64, cancel: &CancellationToken) -> anyhow::Result<Option<String>> {
+        let duration = self.probe_duration(file, cancel).await.context("checking clip duration")?;
+        for at in [0.0, (duration - 2.0).max(0.0)] {
+            let o = run_tool(tool(&self.ffmpeg)
+                .args(["-v", "error", "-nostdin", "-ss", &format!("{at:.3}"), "-i"]).arg(file)
+                .args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=16:16", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]),
+                cancel, 30).await?;
+            if !o.status.success() || o.stdout.len() != 256 {
+                if at == 0.0 { bail!("cannot decode the first video frame"); }
+                return Ok(Some("Could not decode the end of the clip".into()));
+            }
+            if duration <= 2.0 { break; }
+        }
+        Ok((captured - duration > 2.0).then(|| format!("Final clip is {} shorter than the capture", clock(captured - duration))))
+    }
+
+    async fn probe_duration(&self, file: &Path, cancel: &CancellationToken) -> anyhow::Result<f64> {
+        let o = run_tool(tool(&self.ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0"])
+            .arg(file), cancel, 15).await?;
+        anyhow::ensure!(o.status.success(), "ffprobe rejected the clip");
+        let duration: f64 = String::from_utf8_lossy(&o.stdout).trim().parse()?;
+        anyhow::ensure!(duration.is_finite() && duration > 0.0, "invalid clip duration");
+        Ok(duration)
     }
 
     /// Writes one frame (a second in, or mid-clip if shorter) as a 160×90 PNG, cropped to fill.
-    async fn grab_frame(&self, clip: &Path, png: &Path, duration: f64) -> anyhow::Result<()> {
+    async fn grab_frame(&self, clip: &Path, png: &Path, duration: f64, cancel: &CancellationToken) -> anyhow::Result<()> {
         if let Some(d) = png.parent() {
             tokio::fs::create_dir_all(d).await?;
         }
         let at = (duration / 2.0).min(1.0);
-        let o = tool(&self.ffmpeg)
+        let o = run_tool(tool(&self.ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &format!("{at:.3}"), "-i"])
             .arg(clip)
             .args(["-frames:v", "1", "-vf", "scale=160:90:force_original_aspect_ratio=increase,crop=160:90"])
             .arg(png)
-            .kill_on_drop(true)
-            .output()
-            .await?;
+            .kill_on_drop(true), cancel, 15).await?;
         if !o.status.success() {
             bail!("frame grab failed: {}", String::from_utf8_lossy(&o.stderr).trim());
         }
         Ok(())
     }
 
-    async fn probe_codec(&self, file: &Path) -> anyhow::Result<String> {
-        let o = tool(&self.ffprobe)
+    async fn probe_codec(&self, file: &Path, cancel: &CancellationToken) -> anyhow::Result<String> {
+        let o = run_tool(tool(&self.ffprobe)
             .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
-            .arg(file)
-            .output()
-            .await?;
+            .arg(file), cancel, 15).await?;
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     }
 }
@@ -622,10 +690,64 @@ pub fn ffmpeg_path() -> PathBuf {
         .unwrap_or_else(|| name.into())
 }
 
-/// A command for ffmpeg or ffprobe; on Windows it gets no console window of its own.
-#[cfg_attr(not(windows), allow(unused_mut))]
+static PROCESSES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn process_count() -> usize {
+    PROCESSES.load(Ordering::Relaxed)
+}
+
+struct ProcessGuard;
+
+impl ProcessGuard {
+    fn new() -> Self {
+        PROCESSES.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        PROCESSES.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+// Drain both pipes concurrently and reap the child before its working files are removed.
+async fn run_tool(cmd: &mut Command, cancel: &CancellationToken, seconds: u64) -> anyhow::Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    if cancel.is_cancelled() { bail!("cancelled"); }
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let _process = ProcessGuard::new();
+    let mut out = child.stdout.take().unwrap().take(1024 * 1024);
+    let mut err = child.stderr.take().unwrap().take(1024 * 1024);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let wait = async {
+        let read_out = async {
+            out.read_to_end(&mut stdout).await?;
+            tokio::io::copy(&mut out.into_inner(), &mut tokio::io::sink()).await
+        };
+        let read_err = async {
+            err.read_to_end(&mut stderr).await?;
+            tokio::io::copy(&mut err.into_inner(), &mut tokio::io::sink()).await
+        };
+        let (status, _, _) = tokio::try_join!(child.wait(), read_out, read_err)?;
+        Ok::<_, std::io::Error>(status)
+    };
+    let reason = tokio::select! {
+        r = wait => match r {
+            Ok(status) => return Ok(std::process::Output { status, stdout, stderr }),
+            Err(e) => e.to_string(),
+        },
+        _ = cancel.cancelled() => "cancelled".into(),
+        _ = tokio::time::sleep(Duration::from_secs(seconds)) => "media tool timed out".into(),
+    };
+    let _ = child.kill().await;
+    bail!("{reason}")
+}
+
+/// On Windows, avoid opening a console window for every tool invocation.
 fn tool(program: &Path) -> Command {
     let mut cmd = Command::new(program);
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     cmd
@@ -638,14 +760,137 @@ fn sibling(ffmpeg: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// `clip.mp4` → `clip (2).mp4` if the name is taken.
-fn unique_path(p: &Path) -> PathBuf {
-    if !p.exists() {
-        return p.to_path_buf();
+fn save_history(dir: &Path, view: &JobView) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut saved = view.clone();
+    // Keep only a summary of failures. Raw tool output can contain private URLs.
+    for channel in &mut saved.channels {
+        if channel.error.is_some() { channel.error = Some("Camera export failed".into()); }
+        if channel.warning.is_some() { channel.warning = Some("Clip may be incomplete".into()); }
     }
-    let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (2..).map(|n| p.with_file_name(format!("{stem} ({n}){ext}"))).find(|c| !c.exists()).unwrap()
+    crate::config::write_private(&dir.join(format!("{}.json", view.id)), &serde_json::to_vec(&saved)?)
+}
+
+fn load_history(dir: &Path, thumbs: &Path) -> HashMap<Uuid, JobView> {
+    let mut views = Vec::new();
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "json") || !file.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(mut v) = serde_json::from_slice::<JobView>(&bytes) else { continue };
+        if v.status != Status::Ready || v.channels.is_empty() || v.path.is_none() || path != dir.join(format!("{}.json", v.id)) {
+            continue;
+        }
+        v.thumb = Some(thumbs.join(format!("{}.png", v.id))).filter(|t| t.is_file());
+        views.push(v);
+    }
+    views.sort_by_key(|v| std::cmp::Reverse(v.created));
+    for old in views.iter().skip(100) {
+        let _ = std::fs::remove_file(dir.join(format!("{}.json", old.id)));
+        let _ = std::fs::remove_file(thumbs.join(format!("{}.png", old.id)));
+    }
+    views.into_iter().take(100).map(|v| (v.id, v)).collect()
+}
+
+fn clip_name(site: &str, channel: u32, label: &str, begin: i64) -> String {
+    format!("{}_ch{}_{}_{}.mp4", sanitize(site), channel, sanitize(label), stamp(begin))
+}
+
+// Only remove a partial file whose UUID matches an abandoned working directory.
+fn recover_parts(root: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(root)?.flatten() {
+        if let Ok(id) = Uuid::parse_str(&e.file_name().to_string_lossy()) {
+            if let Ok(bytes) = std::fs::read(e.path().join("destination.json"))
+                && let Ok(dest) = serde_json::from_slice::<PathBuf>(&bytes)
+            {
+                let _ = std::fs::remove_file(part_path(&dest, id));
+            }
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    Ok(())
+}
+
+fn part_path(dest: &Path, id: Uuid) -> PathBuf {
+    dest.join(format!(".alibivms-{id}.part"))
+}
+
+fn publish(file: &Path, job: &Job) -> anyhow::Result<PathBuf> {
+    let dest = &job.req.dest;
+    let target = dest.join(file.file_name().unwrap());
+    let part = part_path(dest, job.view().id);
+    if job.cancel.is_cancelled() { bail!("cancelled"); }
+    std::fs::write(job.dir.join("destination.json"), serde_json::to_vec(dest)?)?;
+    // Stage beside the destination. A same-volume rename moves only our own job file.
+    match move_exclusive(file, &part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let mut output = std::fs::File::create_new(&part)?;
+            if let Err(e) = copy_file(file, &mut output, &job.cancel) {
+                drop(output);
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let result = if job.publication.compare_exchange(ACTIVE, PUBLISHING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        publish_unique(&part, &target).with_context(|| format!("saving to {}", target.display()))
+    } else {
+        Err(anyhow::anyhow!("cancelled"))
+    };
+    if result.is_err() { let _ = std::fs::remove_file(part); }
+    result
+}
+
+// Atomically claim a name without overwriting a file created by another export.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(src.as_os_str().as_bytes())?;
+    let to = CString::new(dst.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live through the call.
+    let result = unsafe {
+        #[cfg(target_os = "linux")]
+        { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) }
+        #[cfg(target_os = "macos")]
+        { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) }
+    };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(src), wide(dst));
+    // SAFETY: both buffers remain valid through the call. No replace or copy flags.
+    let result = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    if result != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn move_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(src, dst)?;
+    std::fs::remove_file(src)
+}
+
+fn publish_unique(part: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    let stem = target.file_stem().unwrap().to_string_lossy();
+    let ext = target.extension().unwrap().to_string_lossy();
+    let mut candidate = target.to_path_buf();
+    for n in 2u64.. {
+        match move_exclusive(part, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = target.with_file_name(format!("{stem} ({n}).{ext}"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 fn sanitize(s: &str) -> String {
@@ -679,10 +924,9 @@ fn write_zip(path: &Path, files: &[PathBuf], cancel: &CancellationToken) -> anyh
 
 /// A plain copy on a blocking thread that gives up when the job is cancelled; the caller
 /// removes `dst` on error.
-fn copy_file(src: &Path, dst: &Path, cancel: &CancellationToken) -> anyhow::Result<()> {
+fn copy_file(src: &Path, to: &mut std::fs::File, cancel: &CancellationToken) -> anyhow::Result<()> {
     let mut from = std::fs::File::open(src)?;
-    let mut to = std::fs::File::create(dst)?;
-    pump(&mut from, &mut to, cancel)?;
+    pump(&mut from, to, cancel)?;
     to.flush()?;
     Ok(())
 }
@@ -757,5 +1001,124 @@ mod tests {
         assert_eq!(out, b"abc");
         cancel.cancel();
         assert!(pump(&mut &b"abc"[..], &mut out, &cancel).is_err());
+    }
+
+    #[test]
+    fn channel_identity_survives_zip() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let mut files = Vec::new();
+        for (i, name) in ["Front Door", "Front/Door", "Front Door", "東", "西"].iter().enumerate() {
+            let path = root.join(clip_name("site", i as u32, name, 1));
+            std::fs::write(&path, [i as u8]).unwrap();
+            files.push(path);
+        }
+        let archive = root.join("clips.zip");
+        write_zip(&archive, &files, &CancellationToken::new()).unwrap();
+        {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+            assert_eq!(zip.len(), files.len());
+            for i in 0..files.len() {
+                let mut data = Vec::new();
+                zip.by_index(i).unwrap().read_to_end(&mut data).unwrap();
+                assert_eq!(data, [i as u8]);
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_publication_preserves_all_files() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("clip.mp4");
+        std::fs::write(&target, [0]).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for i in [1u8, 2] {
+                let (target, barrier) = (&target, &barrier);
+                let part = part_path(&root, Uuid::new_v4());
+                scope.spawn(move || {
+                    std::fs::write(&part, [i]).unwrap();
+                    barrier.wait();
+                    let out = publish_unique(&part, target).unwrap();
+                    assert_eq!(std::fs::read(out).unwrap(), [i]);
+                });
+            }
+        });
+        assert_eq!(std::fs::read(target).unwrap(), [0]);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_only_removes_matching_partial() {
+        let dest = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let root = dest.join("work");
+        let id = Uuid::new_v4();
+        let job = root.join(id.to_string());
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join("destination.json"), serde_json::to_vec(&dest).unwrap()).unwrap();
+        let partial = part_path(&dest, id);
+        let other = part_path(&dest, Uuid::new_v4());
+        std::fs::write(&partial, "partial").unwrap();
+        std::fs::write(&other, "keep").unwrap();
+        recover_parts(&root).unwrap();
+        assert!(!partial.exists() && !job.exists());
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
+        std::fs::remove_dir_all(dest).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancels_and_reaps_media_tool() {
+        let cancel = CancellationToken::new();
+        let mut cmd = tool(Path::new("/bin/sleep"));
+        cmd.arg("30");
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(run_tool(&mut cmd, &cancel, 2), stop);
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+    }
+
+    #[test]
+    fn history_round_trip_and_clear_preserve_export() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let d = Downloads::new(dir.join("work"), "ffmpeg".into()).unwrap();
+        let id = Uuid::new_v4();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, "video").unwrap();
+        let view = JobView {
+            id, site: "a".into(), site_name: "Site".into(), begin: 1, end: 5, stream: Stream::Main, status: Status::Ready,
+            phase: "", error: None, path: Some(path.clone()), size: Some(5), duration: Some(4.0), thumb: None, entries: vec![], created: 1,
+            channels: vec![ChannelProgress { channel: 1, name: "Door".into(), progress: 1.0, done: true, warning: Some("private URL".into()), error: None, speed: None }],
+        };
+        save_history(&d.history, &view).unwrap();
+        let restored = Downloads::new(dir.join("work"), "ffmpeg".into()).unwrap();
+        assert_eq!(restored.list()[0].id, id);
+        assert!(!restored.list()[0].channels[0].warning.as_ref().unwrap().contains("private"));
+        restored.clear_finished();
+        assert!(load_history(&d.history, &d.thumbs).is_empty());
+        assert!(path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and FFprobe"]
+    async fn verifies_real_mp4_and_detects_damage() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let d = Downloads::new(dir.join("work"), "ffmpeg".into()).unwrap();
+        let clip = dir.join("test.mp4");
+        let cancel = CancellationToken::new();
+        let generated = run_tool(tool(&d.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=8", "-t", "4", "-c:v", "mpeg4"])
+            .arg(&clip), &cancel, 30).await.unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        assert!(d.verify_clip(&clip, 4.0, &cancel).await.unwrap().is_none());
+        assert!(d.verify_clip(&clip, 15.0, &cancel).await.unwrap().is_some());
+        std::fs::OpenOptions::new().write(true).open(&clip).unwrap().set_len(1024).unwrap();
+        assert!(d.verify_clip(&clip, 4.0, &cancel).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -18,7 +18,7 @@ row.chosen { background: alpha(@accent_bg_color, .25); }
 .status-ready { color: @success_color; border-color: @success_color; }
 .status-failed, .status-cancelled { color: @error_color; border-color: @error_color; }
 .status-running, .status-queued { color: @warning_color; border-color: @warning_color; }
-.tile-empty { opacity: 0.4; }
+.tile-empty { color: white; opacity: 0.6; }
 .tile-badge { font-size: 0.75em; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,.15); color: white; }
 .tile-site { font-size: 0.75em; opacity: 0.75; }
 .live-badge { font-size: 0.7em; font-weight: 700; color: white; background: #c01c28; padding: 1px 6px; border-radius: 4px; }

@@ -14,6 +14,8 @@ mod thumbnails;
 mod ui;
 mod update;
 mod video;
+mod vault;
+mod diagnostics_log;
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,12 +23,14 @@ use std::{
 };
 
 use adw::prelude::*;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, prelude::*};
 
 fn main() -> gtk::glib::ExitCode {
     bundle::setup();
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(tracing_subscriber::fmt::layer())
+        .with(diagnostics_log::Log::install())
         .init();
     quiet_harmless_gtk_warnings();
     if let Err(e) = gst::init() {
@@ -54,7 +58,16 @@ fn main() -> gtk::glib::ExitCode {
             Err(e) => {
                 eprintln!("startup failed: {e:#}");
                 f.set(true);
-                application.quit();
+                let window = adw::ApplicationWindow::builder().application(application)
+                    .title("Alibi VMS").default_width(480).default_height(300).build();
+                let page = adw::StatusPage::builder().title("Could not start Alibi VMS")
+                    .icon_name("dialog-error-symbolic")
+                    .description(gtk::glib::markup_escape_text(&format!("{e:#}"))).build();
+                let toolbar = adw::ToolbarView::new();
+                toolbar.add_top_bar(&adw::HeaderBar::new());
+                toolbar.set_content(Some(&page));
+                window.set_content(Some(&toolbar));
+                window.present();
             }
         }
     });

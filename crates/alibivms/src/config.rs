@@ -1,8 +1,7 @@
 //! Per-user settings and the list of sites, kept as `alibivms/config.json` under the platform
 //! config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%`
-//! on Windows. The file holds NVR passwords in the clear and the Star4Live password hash, which is
-//! just as usable for signing in; its only protection is the owner-only file mode and the per-user
-//! directory.
+//! on Windows. Settings containing credentials are encrypted by the local vault. Portable
+//! backups remain JSON and omit secrets by default.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,7 +52,7 @@ pub struct CloudLink {
 
 /// A signed-in Star4Live account. The portal is sent a hash of the password rather than the
 /// password itself, so only the hash is kept; but the portal accepts that hash as the credential,
-/// so it is as sensitive as the password and is protected only by the config file's mode.
+/// so the local settings vault protects it like a password.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CloudAccount {
     pub login_name: String,
@@ -159,8 +158,29 @@ impl Config {
     /// Reads the saved configuration, or defaults when there is none. A file that cannot be parsed,
     /// or was written by a newer build, is first copied aside so a later save cannot destroy it;
     /// the returned [`LoadWarning`] says where, for a toast.
-    pub fn load() -> (Self, Option<LoadWarning>) {
-        Self::load_from(&Self::path())
+    pub fn load() -> anyhow::Result<(Self, Option<LoadWarning>)> {
+        let path = Self::path();
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                if let Some(plain) = crate::vault::unlock(&bytes)? {
+                    let cfg: Self = serde_json::from_slice(&plain)?;
+                    anyhow::ensure!(cfg.version <= CONFIG_VERSION, "protected settings are from a newer version");
+                    return Ok((cfg, None));
+                }
+                anyhow::ensure!(std::str::from_utf8(&bytes).is_ok() && !bytes.starts_with(b"AlibiVMS-"), "unrecognized settings, original preserved");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Self::default(), None)),
+            Err(e) => return Err(e.into()),
+        }
+        let (cfg, warning) = Self::load_from(&path);
+        if warning.is_none() && cfg.has_credentials() {
+            cfg.save().context("protecting existing settings")?;
+        }
+        Ok((cfg, warning))
+    }
+
+    fn has_credentials(&self) -> bool {
+        self.sites.iter().any(|s| !s.password.is_empty()) || self.cloud_accounts.iter().any(|a| !a.password_hash.is_empty())
     }
 
     fn load_from(path: &Path) -> (Self, Option<LoadWarning>) {
@@ -197,7 +217,7 @@ impl Config {
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path();
         std::fs::create_dir_all(path.parent().unwrap())?;
-        write_private(&path, &serde_json::to_vec_pretty(self)?)
+        write_private(&path, &crate::vault::protect(serde_json::to_vec_pretty(self)?, self.has_credentials())?)
     }
 
     /// The user's local name for a camera, if they gave it one.
@@ -232,7 +252,7 @@ impl Config {
     }
 
     /// Writes the whole configuration to `path` as a backup. Without passwords they are written
-    /// as empty strings; with them the file is owner-only, like the real config.
+    /// as empty strings. Explicitly including credentials produces a sensitive JSON backup.
     pub fn export_to(&self, path: &Path, include_passwords: bool) -> anyhow::Result<()> {
         let mut c = self.clone();
         if !include_passwords {
@@ -448,21 +468,23 @@ pub fn normalize_url(u: &str) -> String {
     }
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_file_name(format!(".alibivms-{}.tmp", uuid::Uuid::new_v4()));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let result = (move || -> std::io::Result<()> {
+        f.write_all(bytes)?;
+        f.sync_all()
+    })().and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    Ok(result?)
 }
 
 #[cfg(test)]
