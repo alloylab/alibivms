@@ -212,7 +212,7 @@ impl PlaybackView {
             "Pick up to 4 cameras from one site on the left",
             "Click the timeline to play from that moment",
             "Drag across it to pick a range, then press Download",
-            "Scroll to zoom; Shift+scroll or middle-drag to pan",
+            "Scroll to zoom; horizontal scroll, Shift+scroll or middle-drag to pan",
             "[ and ] jump between motion events",
             "Shift+←/→ step 10 s, Ctrl+←/→ step 1 min, Ctrl+Space plays/pauses",
         ]);
@@ -1043,23 +1043,17 @@ impl PlaybackView {
             let Some(v) = w.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            let (dx, dy) = scroll_deltas(c, dx, dy);
+            let shift = scroll_shift(c);
+            let surface = c.unit() == gtk::gdk::ScrollUnit::Surface;
             let (a, b) = v.view.get();
-            let (pan, zoom) = if c
-                .current_event_state()
-                .contains(gtk::gdk::ModifierType::SHIFT_MASK)
-            {
-                (dx + dy, 0.0)
-            } else {
-                (dx, dy)
-            };
-            if pan != 0.0 {
-                v.set_view(a + pan * (b - a) * 0.05, b - a);
-            }
-            if zoom != 0.0 {
-                v.zoom_at(
+            match timeline_scroll(dx, dy, shift, surface, v.timeline.width() as f64, b - a) {
+                Some(TimelineScroll::Pan(seconds)) => v.set_view(a + seconds, b - a),
+                Some(TimelineScroll::Zoom(steps)) => v.zoom_at(
                     v.t_at(v.pointer_x.get()),
-                    1.25f64.powf(zoom.clamp(-3.0, 3.0)),
-                );
+                    1.25f64.powf(steps.clamp(-3.0, 3.0)),
+                ),
+                None => {}
             }
             glib::Propagation::Stop
         });
@@ -1222,6 +1216,77 @@ fn typing_in_field(window: &adw::ApplicationWindow) -> bool {
     })
 }
 
+/// What one scroll over the timeline should do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TimelineScroll {
+    /// Seconds to add to the visible start.
+    Pan(f64),
+    /// Wheel steps; positive zooms out.
+    Zoom(f64),
+}
+
+/// Picks pan or zoom from one scroll. Horizontal motion wins over a smaller vertical drift,
+/// so a sideways swipe moves the time bar instead of changing the zoom.
+fn timeline_scroll(
+    dx: f64,
+    dy: f64,
+    shift: bool,
+    surface: bool,
+    width: f64,
+    span: f64,
+) -> Option<TimelineScroll> {
+    let pan = |delta: f64| {
+        if surface {
+            delta / width.max(1.0) * span
+        } else {
+            delta * span * 0.05
+        }
+    };
+    if shift {
+        let delta = dx + dy;
+        return (delta != 0.0).then_some(TimelineScroll::Pan(pan(delta)));
+    }
+    if dx.abs() > dy.abs() {
+        Some(TimelineScroll::Pan(pan(dx)))
+    } else if dy != 0.0 {
+        Some(TimelineScroll::Zoom(dy))
+    } else {
+        None
+    }
+}
+
+/// Scroll deltas, including a discrete left/right wheel that reports only a direction.
+fn scroll_deltas(scroll: &gtk::EventControllerScroll, dx: f64, dy: f64) -> (f64, f64) {
+    if dx != 0.0 || dy != 0.0 {
+        return (dx, dy);
+    }
+    let Some(event) = scroll.current_event() else {
+        return (0.0, 0.0);
+    };
+    let Ok(event) = event.downcast::<gtk::gdk::ScrollEvent>() else {
+        return (0.0, 0.0);
+    };
+    let (dx, dy) = event.deltas();
+    if dx != 0.0 || dy != 0.0 {
+        return (dx, dy);
+    }
+    match event.direction() {
+        gtk::gdk::ScrollDirection::Left => (-1.0, 0.0),
+        gtk::gdk::ScrollDirection::Right => (1.0, 0.0),
+        gtk::gdk::ScrollDirection::Up => (0.0, -1.0),
+        gtk::gdk::ScrollDirection::Down => (0.0, 1.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+fn scroll_shift(scroll: &gtk::EventControllerScroll) -> bool {
+    let shift = gtk::gdk::ModifierType::SHIFT_MASK;
+    scroll.current_event_state().contains(shift)
+        || scroll
+            .current_event()
+            .is_some_and(|event| event.modifier_state().contains(shift))
+}
+
 /// Local midnight after the day starting at `day` (23–25 hours later around a DST change).
 fn next_day(day: i64) -> i64 {
     app::day_start(day + 86400 + 3 * 3600)
@@ -1238,5 +1303,46 @@ fn next_tick(t: f64, step: f64) -> f64 {
         tick
     } else {
         ((t + off2) / step).ceil() * step - off2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_wheel_pans_the_timeline() {
+        assert_eq!(
+            timeline_scroll(1.0, 0.0, false, false, 800.0, 3600.0),
+            Some(TimelineScroll::Pan(180.0))
+        );
+        assert_eq!(
+            timeline_scroll(-2.0, 0.2, false, false, 800.0, 3600.0),
+            Some(TimelineScroll::Pan(-360.0))
+        );
+    }
+
+    #[test]
+    fn sideways_trackpad_swipe_pans_by_pixels() {
+        assert_eq!(
+            timeline_scroll(80.0, 4.0, false, true, 800.0, 3600.0),
+            Some(TimelineScroll::Pan(360.0))
+        );
+    }
+
+    #[test]
+    fn vertical_wheel_still_zooms() {
+        assert_eq!(
+            timeline_scroll(0.0, -1.0, false, false, 800.0, 3600.0),
+            Some(TimelineScroll::Zoom(-1.0))
+        );
+    }
+
+    #[test]
+    fn shift_scroll_pans() {
+        assert_eq!(
+            timeline_scroll(0.0, 1.0, true, false, 800.0, 3600.0),
+            Some(TimelineScroll::Pan(180.0))
+        );
     }
 }

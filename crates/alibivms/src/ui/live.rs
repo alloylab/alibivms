@@ -487,17 +487,28 @@ impl LiveView {
     }
 
     fn arrange(&self) {
-        let tiles = self.tiles.borrow();
-        for (i, t) in tiles.iter().enumerate() {
-            t.set_enlarged(
-                self.solo.get() == Some(i),
-                self.solo.get().is_some_and(|solo| solo != i),
-                self.active.get(),
-            );
-        }
-        match self.solo.get().and_then(|i| tiles.get(i)) {
+        let tiles = self.tiles.borrow().clone();
+        let solo = self.solo.get();
+        // Paint the enlarged tile before stopping the other streams. Tearing those pipelines
+        // down on the UI thread is what made the double-click feel delayed.
+        match solo.and_then(|i| tiles.get(i)) {
             Some(t) => fill_grid(&self.grid, std::slice::from_ref(t)),
             None => fill_grid(&self.grid, &tiles),
+        }
+        let mut hidden = Vec::new();
+        for (i, t) in tiles.iter().enumerate() {
+            let hide = solo.is_some_and(|solo| solo != i);
+            t.set_enlarged(solo == Some(i), hide, self.active.get());
+            if hide {
+                hidden.push(t.clone());
+            }
+        }
+        if !hidden.is_empty() {
+            glib::idle_add_local_once(move || {
+                for t in hidden {
+                    t.stop_if_suspended();
+                }
+            });
         }
     }
 

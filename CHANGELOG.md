@@ -8,6 +8,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 ## [0.1.7] - 2026-12-26
 
 ### Fixed
+- Double-clicking a camera on the live wall enlarges it immediately. Other streams stop after the enlarged picture is on screen.
+- Horizontal scrolling, and a sideways trackpad swipe, pan the playback timeline.
 - Exported camera clips include channel numbers. Concurrent downloads preserve existing files, even when their names match.
 - Closing the app during a download offers to keep it running or cancel it. On startup, the app cleans up partial files left by interrupted exports.
 - Motion searches retry each camera independently. Switching cameras ignores late playback results.

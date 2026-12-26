@@ -52,7 +52,8 @@ a site by NVR address, username and password and press **Test connection**.
 
 - **Live:** pick cameras on the left. HD switches a tile to the main stream.
 - **Playback:** pick a day and up to four cameras from one site. Click the timeline to play from
-  that moment, or drag across it to pick a range and press **Download…**.
+  that moment, or drag across it to pick a range and press **Download…**. Scroll to zoom, and
+  scroll sideways to move along the day.
 - **Downloads:** shows progress and saved files.
 
 Hardware video decoding (VA-API, NVDEC, Direct3D or VideoToolbox) is preferred. If a hardware

@@ -105,6 +105,8 @@ pub struct Tile {
     paused: Cell<bool>,
     /// Bumped on every (re)start so late async results for an old request are dropped.
     request: Cell<u64>,
+    /// Bumped when a keep-picture restart begins, so an older upgrade cannot replace the picture.
+    upgrade: Cell<u64>,
     /// Live restarts since the last sustained stretch of video.
     restarts: Cell<u32>,
     software: Cell<bool>,
@@ -354,6 +356,7 @@ impl Tile {
             wanted_rate: Cell::new(1.0),
             paused: Cell::default(),
             request: Cell::default(),
+            upgrade: Cell::default(),
             restarts: Cell::default(),
             software: Cell::default(),
             reduced: Cell::default(),
@@ -830,6 +833,11 @@ impl Tile {
     }
 
     pub fn play_live(self: &Rc<Self>) {
+        self.play_live_with(false);
+    }
+
+    /// Starts live video. `keep_picture` leaves the current frame up until the new stream is ready.
+    fn play_live_with(self: &Rc<Self>, keep_picture: bool) {
         if self.suspended.get() {
             return;
         }
@@ -847,6 +855,7 @@ impl Tile {
             move |site| async move { site.client.live_stream_url(ch, stream).await },
             true,
             None,
+            keep_picture,
         );
     }
 
@@ -863,6 +872,7 @@ impl Tile {
             move |site| async move { site.client.record_url(ch, start, end, stream).await },
             false,
             Some((start, end)),
+            false,
         );
     }
 
@@ -914,20 +924,42 @@ impl Tile {
         });
     }
 
-    fn start<F, Fut>(self: &Rc<Self>, cam: Cam, url: F, live: bool, replay: Option<(i64, i64)>)
-    where
+    fn start<F, Fut>(
+        self: &Rc<Self>,
+        cam: Cam,
+        url: F,
+        live: bool,
+        replay: Option<(i64, i64)>,
+        keep_picture: bool,
+    ) where
         F: FnOnce(std::sync::Arc<crate::sites::Site>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = lapi::Result<String>> + Send + 'static,
     {
-        self.stop();
+        let keep_picture = keep_picture && self.player.borrow().is_some();
+        if keep_picture {
+            // Leave the current picture, and its freeze watch, up until the new stream is ready.
+            if let Some(cancel) = self.pending.borrow_mut().take() {
+                cancel.cancel();
+            }
+            self.upgrade.set(self.upgrade.get() + 1);
+        } else {
+            self.stop();
+        }
         self.ended.set(false);
         self.started_at.set(Some(Instant::now()));
         let req = self.request.get();
+        let upgrade = self.upgrade.get();
         let Some(site) = self.app.sites.get(&cam.site) else {
+            if keep_picture {
+                tracing::warn!("site not connected; keeping the current picture");
+                return;
+            }
             self.fail("Site not connected", live);
             return;
         };
-        self.set_state("", false, true);
+        if !keep_picture {
+            self.set_state("", false, true);
+        }
         let weak = Rc::downgrade(self);
         let cancel = tokio_util::sync::CancellationToken::new();
         *self.pending.borrow_mut() = Some(cancel.clone());
@@ -954,15 +986,21 @@ impl Tile {
         };
         spawn_bg(bounded, move |r| {
             let Some(t) = weak.upgrade() else { return };
-            if t.request.get() != req {
+            if t.request.get() != req || (keep_picture && t.upgrade.get() != upgrade) {
                 return;
             }
             let media = match r {
                 Some(Ok(m)) => m,
+                Some(Err(e)) if keep_picture && t.player.borrow().is_some() => {
+                    tracing::warn!(error = %e, "could not raise stream quality");
+                    return;
+                }
                 Some(Err(e)) => return t.fail(&e, live),
+                None if keep_picture && t.player.borrow().is_some() => return,
                 None => return t.fail("stream setup stopped", live),
             };
             let weak2 = Rc::downgrade(&t);
+            let play_req = if keep_picture { req + 1 } else { req };
             let player = Player::new(
                 &media.url,
                 &media.creds,
@@ -970,7 +1008,7 @@ impl Tile {
                 t.software.get(),
                 move |ev| {
                     let Some(t) = weak2.upgrade() else { return };
-                    if t.request.get() != req {
+                    if t.request.get() != play_req {
                         return;
                     }
                     t.on_event(ev, live);
@@ -978,14 +1016,20 @@ impl Tile {
             );
             match player {
                 Ok(p) => {
+                    if keep_picture {
+                        t.request.set(play_req);
+                    }
                     t.picture.set_paintable(Some(&p.paintable));
                     if live {
-                        t.watch_for_freeze(req);
+                        t.watch_for_freeze(play_req);
                     }
                     t.replay_start.set(replay.map(|r| r.0));
                     t.replay_end.set(replay.map(|r| r.1));
                     *t.player.borrow_mut() = Some(p);
                     *t.media.borrow_mut() = Some(media);
+                }
+                Err(e) if keep_picture && t.player.borrow().is_some() => {
+                    tracing::warn!(error = %e, "could not raise stream quality");
                 }
                 Err(e) => t.fail(&format!("{e:#}"), live),
             }
@@ -1249,16 +1293,33 @@ impl Tile {
     }
 
     /// Shown alone in Live: offer the way back to the grid.
+    /// Hidden tiles are marked at once; the caller stops their streams after the layout paints.
     pub fn set_enlarged(self: &Rc<Self>, enlarged: bool, hidden: bool, active: bool) {
         self.restore.set_visible(enlarged);
-        let was_suspended = self.suspended.replace(hidden);
-        if hidden && !was_suspended {
-            self.stop();
-        } else if !hidden && active && (was_suspended || (enlarged && self.reduced.get())) {
+        if hidden {
+            self.suspended.set(true);
+            return;
+        }
+        let was_suspended = self.suspended.replace(false);
+        if !active || self.cam.borrow().is_none() {
+            return;
+        }
+        let showing = self.player.borrow().is_some();
+        if was_suspended && !showing {
             if enlarged {
                 self.reset_quality();
             }
             self.play_live();
+        } else if enlarged && self.reduced.get() {
+            self.reset_quality();
+            self.play_live_with(showing);
+        }
+    }
+
+    /// Stops a tile that is still hidden after an enlarge. A quick restore leaves it playing.
+    pub fn stop_if_suspended(&self) {
+        if self.suspended.get() {
+            self.stop();
         }
     }
 
