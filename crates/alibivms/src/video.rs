@@ -332,12 +332,25 @@ fn audio_branch() -> anyhow::Result<gst::Bin> {
     Ok(bin)
 }
 
+/// Turns off RTP header-extension aggregation on a depayloader. The NVR's replay packets carry
+/// a header extension, and with aggregation on, GStreamer up to at least 1.28.2 aborts the
+/// whole process (`g_assert` in `gst_rtp_base_depayload_handle_buffer`) when the H.264/H.265
+/// depayloader meets a fragmented NAL whose end packet is missing. Nothing here reads the
+/// extensions.
+fn keep_depayloader_alive(el: &gst::Element) {
+    use gst_rtp::prelude::*;
+    if let Some(depay) = el.downcast_ref::<gst_rtp::RTPBaseDepayload>() {
+        depay.set_aggregate_hdrext_enabled(false);
+    }
+}
+
 /// Holds back what `decodebin`'s decoders are fed until a keyframe, at the start and after
 /// each flush. A stream joined mid-GOP otherwise decodes frames without their reference, which
 /// VideoToolbox (macOS) paints solid green and libav smears grey.
 pub fn start_at_keyframe(decodebin: &gst::Element) {
     let Some(bin) = decodebin.downcast_ref::<gst::Bin>() else { return };
     bin.connect_deep_element_added(|_, _, el| {
+        keep_depayloader_alive(el);
         if !el.factory().is_some_and(|f| f.has_type(gst::ElementFactoryType::DECODER)) {
             return;
         }
@@ -385,5 +398,47 @@ fn friendly_error(error: &str, detail: &str) -> String {
         "no decoder for this video (install gstreamer1.0-libav)".into()
     } else {
         error.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One RTP packet (payload type 96) carrying a one-byte header extension, as the NVR's
+    /// replay packets do.
+    fn rtp(seq: u16, payload: &[u8]) -> gst::Buffer {
+        let mut p = vec![0x90, 96];
+        p.extend(seq.to_be_bytes());
+        p.extend(9000u32.to_be_bytes());
+        p.extend(1u32.to_be_bytes());
+        p.extend([0xBE, 0xDE, 0, 1, 0x10, 0xAA, 0, 0]);
+        p.extend(payload);
+        gst::Buffer::from_slice(p)
+    }
+
+    /// A fragmented NAL whose end packet never comes, followed by an ordinary NAL: GStreamer
+    /// aborts the process on this unless `keep_depayloader_alive` has been applied.
+    #[test]
+    fn fragment_without_end_does_not_abort() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch(
+            "appsrc name=src format=time caps=application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96 \
+             ! rtph264depay name=depay ! video/x-h264,alignment=au ! fakesink",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        keep_depayloader_alive(&pipeline.by_name("depay").unwrap());
+        let src = pipeline.by_name("src").unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        // FU-A start of a slice, then a whole slice, then another.
+        for (seq, payload) in [(1, &[0x7c, 0x81, 1, 2, 3][..]), (2, &[0x41, 0x9a, 1, 2, 3]), (3, &[0x41, 0x9a, 4, 5, 6])] {
+            src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&rtp(seq, payload)]);
+        }
+        src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]);
+        let msg = pipeline.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert!(matches!(msg.as_ref().map(|m| m.view()), Some(gst::MessageView::Eos(_))), "{msg:?}");
     }
 }

@@ -25,6 +25,7 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 gst = { package = "gstreamer", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }
+gst-rtp = { package = "gstreamer-rtp", version = "0.25", features = ["v1_24"] }
 gstgtk4 = { package = "gst-plugin-gtk4", version = "0.15", features = ["gtk_v4_14"] }
 tokio-util = "0.7"
 dirs = "6"

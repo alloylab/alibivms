@@ -283,19 +283,19 @@ impl Account {
             request["Data"] = b.clone();
         }
         let body = json!({ "deviceSerial": serial, "request": request });
-        let d = match self.call_raw("/openapi/device/lapi/invoke", &body).await {
-            Ok(d) => d,
-            // The portal falls back to the P2P tunnel with the same body. Not worth it when the
-            // service said the request itself is bad: the fallback would fail the same way and
-            // its error would hide the real one.
-            Err(first @ Error::Status { code, .. }) if p2p_fallback_worthwhile(code) => match self.call_raw("/openapi/prm/device/p2p/invoke", &body).await {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::debug!(serial, uri, error = %e, "Star4Live P2P fallback failed too");
-                    return Err(first);
+        // The tunnel to the device fails now and then even while Star4Live lists it online: one
+        // site answered 1004001 and 1004002 to two calls and the third a moment later went
+        // through. A short retry keeps one dropped call from marking the whole site offline.
+        let mut attempt = 1;
+        let d = loop {
+            match self.invoke(serial, uri, &body).await {
+                Err(Error::Status { code, .. }) if tunnel_failed(code) && attempt < TUNNEL_ATTEMPTS => {
+                    tracing::debug!(serial, uri, code, attempt, "Star4Live tunnel failed, retrying");
+                    tokio::time::sleep(Duration::from_millis(750 * attempt as u64)).await;
+                    attempt += 1;
                 }
-            },
-            Err(e) => return Err(e),
+                r => break r?,
+            }
         };
         let resp = &d["response"];
         // Some firmware returns the LAPI response as a JSON string.
@@ -307,6 +307,24 @@ impl Account {
         Ok(match resp.get("Response").or(resp.get("response")) {
             Some(r) => r.clone(),
             None => resp,
+        })
+    }
+
+    /// One `lapi/invoke`, falling back to the P2P tunnel like the portal does.
+    async fn invoke(&self, serial: &str, uri: &str, body: &Value) -> Result<Value> {
+        Ok(match self.call_raw("/openapi/device/lapi/invoke", body).await {
+            Ok(d) => d,
+            // The portal falls back to the P2P tunnel with the same body. Not worth it when the
+            // service said the request itself is bad: the fallback would fail the same way and
+            // its error would hide the real one.
+            Err(first @ Error::Status { code, .. }) if p2p_fallback_worthwhile(code) => match self.call_raw("/openapi/prm/device/p2p/invoke", body).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::debug!(serial, uri, error = %e, "Star4Live P2P fallback failed too");
+                    return Err(first);
+                }
+            },
+            Err(e) => return Err(e),
         })
     }
 
@@ -344,6 +362,16 @@ fn p2p_fallback_worthwhile(code: i64) -> bool {
     !matches!(code, 401 | 403 | 1003 | 2004)
 }
 
+/// Tries per LAPI call when the tunnel to the device fails.
+const TUNNEL_ATTEMPTS: u32 = 3;
+
+/// Star4Live's 1004xxx codes report the tunnel to the device, not the request: 1004001 "p2p
+/// tunnel fail." and 1004002, whose message ("Low image quality.") is seen on plain LAPI GETs and
+/// so says nothing about video.
+fn tunnel_failed(code: i64) -> bool {
+    (1_004_000..1_005_000).contains(&code)
+}
+
 fn cloud_message(code: i64, message: &str) -> String {
     match code {
         2004 => "wrong username or password".into(),
@@ -375,5 +403,9 @@ mod tests {
         assert!(!p2p_fallback_worthwhile(1003));
         assert!(!p2p_fallback_worthwhile(2004));
         assert!(!p2p_fallback_worthwhile(403));
+        assert!(tunnel_failed(1_004_001));
+        assert!(tunnel_failed(1_004_002));
+        assert!(!tunnel_failed(1003));
+        assert!(!tunnel_failed(2004));
     }
 }
