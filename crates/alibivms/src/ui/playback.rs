@@ -70,6 +70,9 @@ pub struct PlaybackView {
     scroll_gesture: Cell<bool>,
     /// Axis chosen for the current scroll gesture.
     scroll_pan: Cell<Option<bool>>,
+    /// While true, playback pages the timeline when the play head leaves the window.
+    /// A pan or zoom that hides the play head turns this off until the play head is in view again.
+    following: Cell<bool>,
     /// Month (year, 0-based month) and cameras the calendar marks were last asked for.
     marks_for: RefCell<Option<(i32, i32, Vec<Cam>)>>,
     app: Rc<App>,
@@ -296,6 +299,7 @@ impl PlaybackView {
             pointer_x: Cell::new(0.0),
             scroll_gesture: Cell::new(false),
             scroll_pan: Cell::new(None),
+            following: Cell::new(true),
             marks_for: RefCell::default(),
             app: app.clone(),
         });
@@ -447,6 +451,7 @@ impl PlaybackView {
         self.day.set(day);
         self.day_end.set(next_day(day));
         self.view.set((day as f64, self.day_end.get() as f64));
+        self.following.set(true);
         self.date_label.set_label(&app::fmt_date(day));
         if let Some(d) = app::local(day) {
             self.calendar.select_day(&d);
@@ -778,6 +783,7 @@ impl PlaybackView {
         }
         let t = self.snap_to_recording(t).min((now() - 5) as f64);
         self.cursor.set(Some(t));
+        self.following.set(true);
         self.synced.set(false);
         for tile in self.tiles.borrow().iter() {
             // Speed and pause state are remembered by the tile and applied once the stream is up.
@@ -864,7 +870,10 @@ impl PlaybackView {
             self.cursor.set(Some(t));
             self.clock.set_label(&app::fmt_time(t as i64));
             let (a, b) = self.view.get();
-            if self.playing.get() && (t > b || t < a) {
+            if t >= a && t <= b {
+                self.following.set(true);
+            }
+            if should_follow(self.playing.get(), self.following.get(), t, a, b) {
                 self.set_view(t - (b - a) * 0.1, b - a);
             }
             self.timeline.queue_draw();
@@ -893,12 +902,14 @@ impl PlaybackView {
         let (a, b) = self.view.get();
         let span = ((b - a) * factor).clamp(MIN_SPAN, self.day_len());
         self.set_view(t - (t - a) / (b - a) * span, span);
+        self.hold_if_playhead_hidden();
     }
 
     /// Zoom buttons: 0 shows the whole day, otherwise zooms around the play head (or centre).
     fn zoom_button(&self, factor: f64) {
         if factor == 0.0 {
             self.set_view(self.day.get() as f64, self.day_len());
+            self.hold_if_playhead_hidden();
             return;
         }
         let (a, b) = self.view.get();
@@ -942,6 +953,7 @@ impl PlaybackView {
         let (a, b) = self.view.get();
         let scale = if span > 0.0 { (b - a) / span } else { 1.0 };
         self.set_view(a + seconds * scale, b - a);
+        self.hold_if_playhead_hidden();
     }
 
     /// Pans so `t` is in view, if it is not already.
@@ -949,6 +961,16 @@ impl PlaybackView {
         let (a, b) = self.view.get();
         if t < a || t > b {
             self.set_view(t - (b - a) * 0.1, b - a);
+        }
+        self.following.set(true);
+    }
+
+    /// Stops playback from yanking the timeline back after the user moved the window
+    /// off the play head.
+    fn hold_if_playhead_hidden(&self) {
+        let (a, b) = self.view.get();
+        if self.cursor.get().is_some_and(|t| t < a || t > b) {
+            self.following.set(false);
         }
     }
 
@@ -1058,6 +1080,7 @@ impl PlaybackView {
                 return;
             };
             v.set_view(a - dx / v.timeline.width().max(1) as f64 * (b - a), b - a);
+            v.hold_if_playhead_hidden();
         });
         let w = Rc::downgrade(self);
         pan.connect_drag_end(move |_, _, _| {
@@ -1276,26 +1299,6 @@ impl PlaybackView {
     }
 }
 
-#[cfg(test)]
-impl PlaybackView {
-    pub(super) fn visible_for_test(&self) -> (f64, f64) {
-        self.view.get()
-    }
-
-    pub(super) fn day_for_test(&self) -> i64 {
-        self.day.get()
-    }
-
-    pub(super) fn timeline_for_test(&self) -> gtk::DrawingArea {
-        self.timeline.clone()
-    }
-
-    pub(super) fn set_playing_for_test(&self, playing: bool) {
-        self.playing.set(playing);
-        self.cursor.set(Some(self.day.get() as f64 + 60.0));
-    }
-}
-
 fn typing_in_field(window: &adw::ApplicationWindow) -> bool {
     gtk::prelude::RootExt::focus(window).is_some_and(|w| {
         w.is::<gtk::Text>()
@@ -1304,6 +1307,11 @@ fn typing_in_field(window: &adw::ApplicationWindow) -> bool {
             || w.is::<gtk::SearchEntry>()
             || w.is::<gtk::SpinButton>()
     })
+}
+
+/// Playback pages the timeline only while it is still following the play head.
+fn should_follow(playing: bool, following: bool, t: f64, a: f64, b: f64) -> bool {
+    playing && following && (t < a || t > b)
 }
 
 /// What one scroll over the timeline should do.
@@ -1456,5 +1464,13 @@ mod tests {
             timeline_scroll(2.0, 8.0, false, true, 800.0, 3600.0, Some(true)),
             Some(TimelineScroll::Pan(9.0))
         );
+    }
+
+    #[test]
+    fn playback_follow_pages_only_while_tracking_the_play_head() {
+        assert!(should_follow(true, true, 10.0, 20.0, 80.0));
+        assert!(!should_follow(true, false, 10.0, 20.0, 80.0));
+        assert!(!should_follow(true, true, 40.0, 20.0, 80.0));
+        assert!(!should_follow(false, true, 10.0, 20.0, 80.0));
     }
 }
