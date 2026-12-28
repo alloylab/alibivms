@@ -76,9 +76,30 @@ chmod -R u+w "$res"
 
 # Copy every Homebrew or MacPorts dylib the binaries, plugins and loaders use into Frameworks and point
 # them there. Everything is loaded into the main process, so @executable_path is MacOS/.
+#
+# Install names use @rpath rather than @executable_path/../Frameworks/. MacPorts' librsvg is
+# linked without -headerpad_max_install_names, and install_name_tool cannot grow a load
+# command: /opt/local/lib/libxml2.16.dylib is 29 bytes, the Frameworks form is 47. @rpath/
+# names are shorter than the MacPorts paths, so the rewrite fits. The executables below
+# carry the Frameworks rpath that dyld needs to resolve those names.
 targets=()
 while IFS= read -r f; do targets+=(-x "$f"); done < <(find "$app/Contents/MacOS" "$res/lib" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \))
-dylibbundler -cd -of -b "${targets[@]}" -d "$app/Contents/Frameworks" -p @executable_path/../Frameworks/ "${libdirs[@]}"
+dylibbundler -cd -of -b "${targets[@]}" -d "$app/Contents/Frameworks" -p @rpath/ "${libdirs[@]}"
+
+frameworks_rpath='@executable_path/../Frameworks'
+# dylibbundler rewrites LC_RPATH entries to the install prefix. @rpath/ is not a directory;
+# drop it and let the executable rpath resolve the @rpath install names.
+while IFS= read -r f; do
+    file "$f" | grep -q 'Mach-O' || continue
+    if otool -l "$f" 2>/dev/null | grep -q 'path @rpath/ ('; then
+        install_name_tool -delete_rpath '@rpath/' "$f"
+    fi
+done < <(find "$app/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -perm -u+x \))
+for exe in "$app/Contents/MacOS/alibivms" "$app/Contents/MacOS/ffmpeg" "$app/Contents/MacOS/ffprobe"; do
+    if ! otool -l "$exe" | grep -q "path ${frameworks_rpath} ("; then
+        install_name_tool -add_rpath "$frameworks_rpath" "$exe"
+    fi
+done
 
 min_macos="$(sw_vers -productVersion | cut -d. -f1).0"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@MIN_MACOS@/$min_macos/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"

@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+- The Intel macOS package rewrites bundled libraries to `@rpath`, so MacPorts' `librsvg`
+  can be included. That library has no spare header space for longer install names.
+
 ## [0.1.8] - 2026-12-28
 
 ### Fixed
