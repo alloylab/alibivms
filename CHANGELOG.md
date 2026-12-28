@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [0.1.8] - 2026-12-28
+
+### Fixed
+- The Intel macOS build takes its libraries from MacPorts. Homebrew stopped providing Intel
+  binaries, so the build ran past GitHub's six hour limit.
+
 ## [0.1.7] - 2026-12-26
 
 ### Fixed
@@ -125,6 +131,7 @@ First public release.
 - Packages for Linux (Flatpak, AppImage), Windows (installer) and macOS (DMG), for x86_64 and ARM64.
 - Licensed under the Elastic License 2.0.
 
+[0.1.8]: https://github.com/alloylab/alibivms/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/alloylab/alibivms/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/alloylab/alibivms/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/alloylab/alibivms/compare/v0.1.4...v0.1.5

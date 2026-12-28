@@ -161,7 +161,7 @@ compiled only into the Rust test executable.
 4. Push a tag:
 
 ```sh
-git tag v0.1.7 && git push origin v0.1.7
+git tag v0.1.8 && git push origin v0.1.8
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds every package on native
@@ -173,7 +173,7 @@ without releasing, run the workflow by hand from the Actions tab.
 | Flatpak | GNOME 51 SDK container | `packaging/flatpak/` |
 | AppImage | Debian 13 container, using linuxdeploy | `packaging/appimage/build.sh` |
 | Windows installer | MSYS2 CLANG64 / CLANGARM64, then NSIS on Linux | `packaging/windows/` |
-| macOS DMG | Homebrew, using dylibbundler | `packaging/macos/build.sh` |
+| macOS DMG | Homebrew (Apple silicon) or MacPorts (Intel), using dylibbundler | `packaging/macos/build.sh` |
 
 The Windows and macOS builds bundle the GStreamer plugins listed in `packaging/gst-plugins.txt`.
 Add a plugin there if a stream fails only on those platforms. macOS builds are signed and

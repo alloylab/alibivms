@@ -28,6 +28,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.1.8" date="2026-12-28">
+      <description>
+        <p>The Intel macOS build takes its libraries from MacPorts, so Intel Mac packages build again.</p>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-12-26">
       <description>
         <p>Clip downloads keep the local proxy token out of ffmpeg’s command line. Live and thumbnail streams stay on the configured NVR. Settings stay encrypted, and playback resumes at the last play head.</p>

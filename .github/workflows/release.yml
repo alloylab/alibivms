@@ -171,9 +171,12 @@ jobs:
       matrix:
         include:
           - { arch: arm64, runner: macos-15 }
+          # Intel builds use MacPorts: Homebrew no longer has Intel binaries (see build.sh).
           # GitHub drops Intel macOS runners after macos-15 (autumn 2027); then cross-build or drop x64.
           - { arch: x64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
+    # The Intel build compiles GTK and parts of GStreamer; stop well short of the 6 hour limit.
+    timeout-minutes: 240
     env:
       SIGNED: ${{ secrets.MACOS_CERT_P12 != '' }}
       NOTARIZE: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_ID != '' }}
@@ -197,6 +200,17 @@ jobs:
           security list-keychains -d user -s "$keychain"
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)"
           echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Install MacPorts
+        if: matrix.arch == 'x64'
+        env:
+          MACPORTS_PKG: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+        run: |
+          # Keep the runner's Homebrew headers and libraries out of MacPorts' source builds.
+          sudo mv /usr/local/include /usr/local/include.homebrew
+          sudo mv /usr/local/lib /usr/local/lib.homebrew
+          curl -fsSL -o "$RUNNER_TEMP/macports.pkg" "$MACPORTS_PKG"
+          sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
+          sudo /opt/local/bin/port selfupdate
       - run: packaging/macos/build.sh
         env:
           VERSION: ${{ needs.version.outputs.version }}
