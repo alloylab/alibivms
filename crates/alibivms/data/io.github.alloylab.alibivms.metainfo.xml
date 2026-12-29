@@ -28,6 +28,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.1.9" date="2026-12-29">
+      <description>
+        <p>The Intel macOS package rewrites bundled libraries to @rpath, so MacPorts’ librsvg can be included.</p>
+      </description>
+    </release>
     <release version="0.1.8" date="2026-12-28">
       <description>
         <p>The Intel macOS build takes its libraries from MacPorts, so Intel Mac packages build again.</p>

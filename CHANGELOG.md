@@ -3,7 +3,7 @@
 All notable changes to Alibi VMS. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [0.1.9] - 2026-12-29
 
 ### Fixed
 - The Intel macOS package rewrites bundled libraries to `@rpath`, so MacPorts' `librsvg`
@@ -135,6 +135,7 @@ First public release.
 - Packages for Linux (Flatpak, AppImage), Windows (installer) and macOS (DMG), for x86_64 and ARM64.
 - Licensed under the Elastic License 2.0.
 
+[0.1.9]: https://github.com/alloylab/alibivms/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/alloylab/alibivms/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/alloylab/alibivms/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/alloylab/alibivms/compare/v0.1.5...v0.1.6

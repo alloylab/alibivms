@@ -161,7 +161,7 @@ compiled only into the Rust test executable.
 4. Push a tag:
 
 ```sh
-git tag v0.1.8 && git push origin v0.1.8
+git tag v0.1.9 && git push origin v0.1.9
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds every package on native
